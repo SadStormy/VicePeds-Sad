@@ -110,6 +110,19 @@ jobs:
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo registry and loader build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            tools/characters/loader/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('tools/characters/loader/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
       - name: Build, test, and package VicePeds & Importer
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Package
