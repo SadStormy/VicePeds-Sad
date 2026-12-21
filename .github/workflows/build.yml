@@ -86,6 +86,8 @@ jobs:
           /tmp/jiggletest
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Iplugin/src tests/facialtest.cpp plugin/src/facial.cpp -o /tmp/facialtest
           /tmp/facialtest
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Icelshading/src -Icelshading/include tests/celtest.cpp celshading/src/cel_params.cpp -o /tmp/celtest
+          /tmp/celtest
 
   windows-build:
     name: Windows MSVC full build, CTest, and release packaging

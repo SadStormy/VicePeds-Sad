@@ -42,6 +42,8 @@ RECORD, SETTINGS = os.path.join(WORK, "installed.json"), os.path.join(WORK, "set
 VICERPF = os.path.join(ROOT, "external", "vicerpf", "target", "release", "vicerpf.exe")
 NAMES = os.path.join(ROOT, "tools", "data", "names.txt")
 MOD_LOADER = os.path.join(ROOT, "build", "modloader", "Release", "vicerpf_mods.dll")  # makes the game open what is in mods\\rpf
+VICECEL_MOD = os.path.join(ROOT, "build", "Release", "ViceCel.asi")  # required Cel Shading / SSS / Emissive / Alpha Core mod
+VICECEL_SHADER = os.path.join(ROOT, "celshading", "shaders", "cel_core.hlsl")
 OWN = " (own proportions)"  # after the name of one with a skeleton of its own, so that it doesn't replace the other fit
 PACKS, STORE = "packs.rpf", "data/ttdb/peds/ttdb_peds_3_3.ttpf"
 FILES = (PACKS, STORE)  # what a character is made of, under the game folder and under mods\rpf
@@ -134,6 +136,79 @@ def camera_profile(entry):
     return f"{mm['jason']} {size} {ns // 100 + 116444736000000000} {mm['lucia']}\n"
 
 
+def summarize_materials(info):
+    """Build character-level Alpha, Skin SSS, Emissive, and Cel Shading summary for VicePeds.asi & ViceCel.asi."""
+    if isinstance(info.get("materialSummary"), dict):
+        out = dict(info["materialSummary"])
+        if isinstance(info.get("materials"), dict):
+            out["presets"] = info["materials"]
+        return out
+    mats = info.get("materials") if isinstance(info.get("materials"), dict) else {}
+    alpha_mode = "OPAQUE"
+    min_opacity = 1.0
+    alpha_cutoff = 0.5
+    sss_strength = 0.0
+    sss_radius = 0.5
+    sss_tint = [1.0, 0.36, 0.22]
+    emissive_scale = 0.0
+    emissive_color = [1.0, 1.0, 1.0]
+    has_cel = False
+    cel_bands = 3.0
+    cel_smooth = 0.08
+    cel_rim = 0.0
+    cel_outline = 0.0
+    cel_shadow = [0.80, 0.76, 0.92]
+    for v in mats.values():
+        if not isinstance(v, dict):
+            continue
+        am = str(v.get("alphaMode") or "OPAQUE").upper()
+        if am == "BLEND":
+            alpha_mode = "BLEND"
+            min_opacity = min(min_opacity, float(v.get("opacity", 0.5)))
+        elif am == "MASK" and alpha_mode == "OPAQUE":
+            alpha_mode = "MASK"
+            alpha_cutoff = float(v.get("alphaCutoff", 0.5))
+        s = float(v.get("subsurface") or 0.0)
+        if s > sss_strength:
+            sss_strength = s
+            sss_radius = float(v.get("sssRadius", 0.5))
+            if isinstance(v.get("sssTint"), list) and len(v["sssTint"]) >= 3:
+                sss_tint = [round(float(x), 3) for x in v["sssTint"][:3]]
+        e = float(v.get("emissive") or 0.0)
+        if e > emissive_scale:
+            emissive_scale = e
+            if isinstance(v.get("emissiveColor"), list) and len(v["emissiveColor"]) >= 3:
+                emissive_color = [round(float(x), 3) for x in v["emissiveColor"][:3]]
+        if v.get("celEnabled"):
+            has_cel = True
+            cel_bands = float(v.get("celBands", cel_bands))
+            cel_smooth = float(v.get("celSmoothness", cel_smooth))
+            cel_rim = max(cel_rim, float(v.get("celRim", 0.45)))
+            cel_outline = max(cel_outline, float(v.get("celOutline", 0.45)))
+            if isinstance(v.get("celShadowTint"), list) and len(v["celShadowTint"]) >= 3:
+                cel_shadow = [round(float(x), 3) for x in v["celShadowTint"][:3]]
+    return {
+        "hasAlpha": alpha_mode != "OPAQUE",
+        "alphaMode": alpha_mode,
+        "minOpacity": round(min_opacity, 3),
+        "alphaCutoff": round(alpha_cutoff, 3),
+        "hasSss": sss_strength > 0.02,
+        "sssStrength": round(sss_strength, 3),
+        "sssRadius": round(sss_radius, 3),
+        "sssTint": sss_tint,
+        "hasEmissive": emissive_scale > 0.05,
+        "emissiveScale": round(emissive_scale, 3),
+        "emissiveColor": emissive_color,
+        "hasCel": has_cel,
+        "celBands": round(cel_bands, 2),
+        "celSmoothness": round(cel_smooth, 3),
+        "celRim": round(cel_rim, 3),
+        "celOutline": round(cel_outline, 3),
+        "celShadowTint": cel_shadow,
+        "presets": mats,
+    }
+
+
 def write_runtime_profiles(entry):
     """Write Jason/Lucia runtime profiles (physics, facial, materials) alongside VicePeds.camera."""
     slots = slots_of(entry)
@@ -151,8 +226,7 @@ def write_runtime_profiles(entry):
         if info.get("facial"):
             face[t] = info["facial"]
         if info.get("materials"):
-            emissive_scale = max((float(v.get("emissive") or 0) for v in info["materials"].values() if isinstance(v, dict)), default=0.0)
-            mats[t] = {"hasEmissive": emissive_scale > 0.05, "emissiveScale": round(emissive_scale, 3), "presets": info["materials"]}
+            mats[t] = summarize_materials(info)
     for path, obj in ((PHYSICS_PROFILES, phys), (FACIAL_PROFILES, face), (MATERIAL_PROFILES, mats)):
         try:
             tmp = path + ".new"
@@ -400,9 +474,34 @@ def exchange(new, new_root):
 NEWEST = "left as it is; the start-up".encode("utf-16-le")
 
 
+def place_vicecel_core(mods=None):
+    """Deploy required ViceCel.asi (Cel Shading / SSS / Emissive / Alpha Core mod) and cel_core.hlsl into VODKA's mods folder."""
+    mods_dir = mods or os.path.dirname(RPF)
+    dst_asi = os.path.join(mods_dir, "ViceCel.asi")
+    if os.path.isfile(VICECEL_MOD):
+        try:
+            os.makedirs(mods_dir, exist_ok=True)
+            shutil.copyfile(VICECEL_MOD, dst_asi + ".new")
+            os.replace(dst_asi + ".new", dst_asi)
+        except OSError:
+            if os.path.exists(dst_asi + ".new"):
+                os.remove(dst_asi + ".new")
+    if os.path.isfile(VICECEL_SHADER):
+        try:
+            dst_shader = os.path.join(mods_dir, "ViceCel", "cel_core.hlsl")
+            os.makedirs(os.path.dirname(dst_shader), exist_ok=True)
+            shutil.copyfile(VICECEL_SHADER, dst_shader + ".new")
+            os.replace(dst_shader + ".new", dst_shader)
+        except OSError:
+            pass
+    return os.path.isfile(dst_asi)
+
+
 def place_mod_loader(mods=None):
     """Without vicerpf_mods.dll in VODKA's mods folder the game never sees mods\\rpf. One that is there stays, unless it is an
-    older one, which can't open rebuilt files when VODKA is on drive G: (every one before 1.0.1, another mod's too)."""
+    older one, which can't open rebuilt files when VODKA is on drive G: (every one before 1.0.1, another mod's too).
+    Also deploys required ViceCel.asi (Cel Shading Core mod) beside it."""
+    place_vicecel_core(mods)
     to = os.path.join(mods or os.path.dirname(RPF), os.path.basename(MOD_LOADER))
     if not os.path.isfile(MOD_LOADER):
         return os.path.exists(to)

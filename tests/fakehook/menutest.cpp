@@ -62,8 +62,14 @@ int wmain(int argc, wchar_t** argv) {
     GetTempPathW(MAX_PATH, temp);
     mods = std::wstring(temp) + L"characterswap-menutest-" + std::to_wstring(GetCurrentProcessId()) + L"\\";
     for (const wchar_t* d : {L"", L"rpf", L"Custom Characters", L"Custom Characters\\loader"}) CreateDirectoryW((mods + d).c_str(), nullptr);
-    const std::wstring asi = mods + L"VicePeds.asi", folder = mods + L"Custom Characters\\";
+    const std::wstring asi = mods + L"VicePeds.asi", celAsi = mods + L"ViceCel.asi", folder = mods + L"Custom Characters\\";
     if (!CopyFileW(argv[1], asi.c_str(), FALSE)) return 3;
+    // Load the required Cel Shading Core mod (ViceCel.asi) from the same build directory before VicePeds.asi.
+    const std::wstring arg1(argv[1]);
+    const size_t slash = arg1.find_last_of(L"\\/");
+    const std::wstring celSrc = (slash != std::wstring::npos ? arg1.substr(0, slash + 1) : L"") + L"ViceCel.asi";
+    HMODULE celMod = nullptr;
+    if (CopyFileW(celSrc.c_str(), celAsi.c_str(), FALSE)) celMod = LoadLibraryW(celAsi.c_str());
     write(mods + L"VicePeds.ini", std::string("[menu]\r\nclose_on_pick=0\r\ncustom_camera=1\r\npreview=") + (preview ? "1" : "0") + "\r\n[movement]\r\nspeed=0\r\njump=0\r\n");
     write(folder + L"loader\\CustomCharacters.exe", "x");
     write(folder + L"loader\\list.txt", "41938395c43c4a52\t9.15\tOptimus Prime\tOptimus Prime.character\n98abec4b79092d2f\t1.92\tSpider-Man\tSpider-Man.character\n"
@@ -77,6 +83,7 @@ int wmain(int argc, wchar_t** argv) {
     fake::start(jason);
     if (preview) return seePreview(asi.c_str());
     if (!LoadLibraryW(asi.c_str())) return printf("the plugin didn't load: error %lu\n", GetLastError()), 4;
+    check(celMod != nullptr, "required Cel Shading Core mod (ViceCel.asi) loaded alongside VicePeds.asi");
     // The notice on loading in: not during the loading screen or in the dark, once, and again after the next load.
     const auto wait = [](int ms) { for (const ULONGLONG end = GetTickCount64() + ms; GetTickCount64() < end; Sleep(15)) fake::frames(1); };
     fake::screen(true, false);
@@ -234,7 +241,7 @@ int wmain(int argc, wchar_t** argv) {
     check(!fake::shows("Search characters") && !fake::shows("Type a name") && !fake::shows("lusia"), "and the menu closed by itself");
     keys({VK_F3, VK_HOME, VK_DOWN, VK_RETURN});  // the main page: Back to my own character
     check(fake::now().model == jason && !fake::shows("Search characters"), "Back to my own character closes it too");
-    for (const wchar_t* f : {L"VicePeds.ini", L"VicePeds.camera", L"rpf\\packs.rpf", L"Custom Characters\\loader\\list.txt",
+    for (const wchar_t* f : {L"VicePeds.ini", L"ViceCel.ini", L"VicePeds.camera", L"rpf\\packs.rpf", L"Custom Characters\\loader\\list.txt",
                              L"Custom Characters\\loader\\CustomCharacters.exe"}) DeleteFileW((mods + f).c_str());
     int pictures = 0;
     WIN32_FIND_DATAW d;
@@ -246,6 +253,10 @@ int wmain(int argc, wchar_t** argv) {
     check(pictures > 40, "the menu's pictures were put beside the plugin");
     FreeLibrary(GetModuleHandleW(asi.c_str()));
     DeleteFileW(asi.c_str());
+    if (celMod) {
+        FreeLibrary(celMod);
+        DeleteFileW(celAsi.c_str());
+    }
     for (const wchar_t* d : {L"rpf", L"VicePeds", L"Custom Characters\\loader", L"Custom Characters", L""}) RemoveDirectoryW((mods + d).c_str());
     if (bad) printf("%d BAD\n", bad);
     else printf("all good\n");

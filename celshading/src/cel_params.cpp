@@ -1,0 +1,529 @@
+#include "cel_params.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
+
+namespace vicecel {
+
+namespace {
+
+float clampf(float v, float lo, float hi) { return std::max(lo, std::min(hi, v)); }
+
+void skipWs(const std::string& s, size_t& i) {
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
+}
+
+bool readString(const std::string& s, size_t& i, std::string& out) {
+    skipWs(s, i);
+    if (i >= s.size() || s[i] != '"') return false;
+    ++i;
+    out.clear();
+    while (i < s.size() && s[i] != '"') {
+        if (s[i] == '\\' && i + 1 < s.size()) ++i;
+        out.push_back(s[i++]);
+    }
+    if (i >= s.size() || s[i] != '"') return false;
+    ++i;
+    return true;
+}
+
+bool readNumber(const std::string& s, size_t& i, float& out) {
+    skipWs(s, i);
+    if (i >= s.size()) return false;
+    char* end = nullptr;
+    const float v = std::strtof(s.c_str() + i, &end);
+    if (!end || end == s.c_str() + i) return false;
+    i = static_cast<size_t>(end - s.c_str());
+    out = v;
+    return true;
+}
+
+bool readBool(const std::string& s, size_t& i, bool& out) {
+    skipWs(s, i);
+    if (s.compare(i, 4, "true") == 0) {
+        i += 4;
+        out = true;
+        return true;
+    }
+    if (s.compare(i, 5, "false") == 0) {
+        i += 5;
+        out = false;
+        return true;
+    }
+    return false;
+}
+
+bool readFloat3(const std::string& s, size_t& i, float out[3]) {
+    skipWs(s, i);
+    if (i >= s.size() || s[i] != '[') return false;
+    ++i;
+    for (int k = 0; k < 3; ++k) {
+        float v = 0.0f;
+        if (!readNumber(s, i, v)) return false;
+        out[k] = clampf(v, 0.0f, 4.0f);
+        skipWs(s, i);
+        if (k < 2 && i < s.size() && s[i] == ',') ++i;
+    }
+    while (i < s.size() && s[i] != ']') ++i;
+    if (i < s.size() && s[i] == ']') ++i;
+    return true;
+}
+
+void skipValue(const std::string& s, size_t& i) {
+    skipWs(s, i);
+    if (i >= s.size()) return;
+    if (s[i] == '"') {
+        std::string tmp;
+        readString(s, i, tmp);
+        return;
+    }
+    if (s[i] == '{' || s[i] == '[') {
+        const char open = s[i], close = open == '{' ? '}' : ']';
+        int depth = 0;
+        while (i < s.size()) {
+            if (s[i] == '"') {
+                std::string tmp;
+                readString(s, i, tmp);
+                continue;
+            }
+            if (s[i] == open) ++depth;
+            else if (s[i] == close && --depth <= 0) {
+                ++i;
+                return;
+            }
+            ++i;
+        }
+        return;
+    }
+    while (i < s.size() && s[i] != ',' && s[i] != '}' && s[i] != ']') ++i;
+}
+
+bool parseHexKey(const std::string& k, uint64_t& out) {
+    if (k.size() != 16) return false;
+    uint64_t v = 0;
+    for (char c : k) {
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= static_cast<uint64_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= static_cast<uint64_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= static_cast<uint64_t>(c - 'A' + 10);
+        else return false;
+    }
+    out = v;
+    return true;
+}
+
+int parseAlphaMode(const std::string& m) {
+    if (m == "MASK" || m == "mask" || m == "cutout") return 1;
+    if (m == "BLEND" || m == "blend" || m == "translucent") return 2;
+    return 0;
+}
+
+}  // namespace
+
+ViceCelConfig defaultConfig(ViceCelPreset preset) {
+    ViceCelConfig c{};
+    c.size = sizeof(ViceCelConfig);
+    c.enabled = (preset != VICECEL_PRESET_OFF) ? 1 : 0;
+    c.preset = static_cast<int32_t>(preset);
+    c.globalWorldCel = 0;
+    c.celBands = 3.0f;
+    c.celSmoothness = 0.08f;
+    c.celShadowTint[0] = 0.80f;
+    c.celShadowTint[1] = 0.76f;
+    c.celShadowTint[2] = 0.92f;
+    c.celRimStrength = 0.45f;
+    c.celRimColor[0] = 1.00f;
+    c.celRimColor[1] = 0.95f;
+    c.celRimColor[2] = 0.90f;
+    c.outlineStrength = 0.45f;
+    c.outlineThreshold = 0.14f;
+    c.outlineColor[0] = 0.06f;
+    c.outlineColor[1] = 0.05f;
+    c.outlineColor[2] = 0.08f;
+    c.sssStrength = 0.60f;
+    c.sssRadius = 2.0f;
+    c.sssTint[0] = 1.00f;
+    c.sssTint[1] = 0.36f;
+    c.sssTint[2] = 0.22f;
+    c.emissiveBoost = 0.75f;
+    c.emissiveThreshold = 0.78f;
+    c.alphaEdgeSmooth = 0.50f;
+
+    switch (preset) {
+    case VICECEL_PRESET_OFF:
+        c.enabled = 0;
+        break;
+    case VICECEL_PRESET_CUSTOM_PEDS:
+        c.globalWorldCel = 0;
+        break;
+    case VICECEL_PRESET_ANIME_SOFT:
+        c.globalWorldCel = 1;
+        c.celBands = 4.0f;
+        c.celSmoothness = 0.14f;
+        c.celShadowTint[0] = 0.86f;
+        c.celShadowTint[1] = 0.80f;
+        c.celShadowTint[2] = 0.94f;
+        c.celRimStrength = 0.55f;
+        c.outlineStrength = 0.35f;
+        c.outlineThreshold = 0.16f;
+        c.sssStrength = 0.70f;
+        break;
+    case VICECEL_PRESET_ANIME_CRISP:
+        c.globalWorldCel = 1;
+        c.celBands = 3.0f;
+        c.celSmoothness = 0.05f;
+        c.celShadowTint[0] = 0.76f;
+        c.celShadowTint[1] = 0.72f;
+        c.celShadowTint[2] = 0.92f;
+        c.celRimStrength = 0.70f;
+        c.outlineStrength = 0.70f;
+        c.outlineThreshold = 0.12f;
+        c.sssStrength = 0.55f;
+        break;
+    case VICECEL_PRESET_MANGA_INK:
+        c.globalWorldCel = 1;
+        c.celBands = 2.5f;
+        c.celSmoothness = 0.03f;
+        c.celShadowTint[0] = 0.65f;
+        c.celShadowTint[1] = 0.65f;
+        c.celShadowTint[2] = 0.75f;
+        c.celRimStrength = 0.85f;
+        c.outlineStrength = 1.05f;
+        c.outlineThreshold = 0.09f;
+        c.sssStrength = 0.25f;
+        break;
+    case VICECEL_PRESET_FULL_WORLD:
+        c.globalWorldCel = 1;
+        c.celBands = 4.0f;
+        c.celSmoothness = 0.10f;
+        c.celRimStrength = 0.60f;
+        c.outlineStrength = 0.55f;
+        c.outlineThreshold = 0.13f;
+        c.sssStrength = 0.65f;
+        c.emissiveBoost = 1.00f;
+        break;
+    }
+    return c;
+}
+
+const char* presetName(int preset) {
+    static const char* kNames[] = {
+        "Off",
+        "Custom Peds",
+        "Anime Soft",
+        "Anime Crisp",
+        "Manga Ink",
+        "Full World Anime",
+    };
+    const int idx = std::clamp(preset, 0, 5);
+    return kNames[idx];
+}
+
+void sanitizeConfig(ViceCelConfig& c) {
+    c.size = sizeof(ViceCelConfig);
+    c.enabled = c.enabled ? 1 : 0;
+    c.preset = std::clamp(c.preset, 0, 5);
+    c.globalWorldCel = c.globalWorldCel ? 1 : 0;
+    c.celBands = clampf(c.celBands, 2.0f, 6.0f);
+    c.celSmoothness = clampf(c.celSmoothness, 0.01f, 0.45f);
+    c.celRimStrength = clampf(c.celRimStrength, 0.0f, 1.5f);
+    c.outlineStrength = clampf(c.outlineStrength, 0.0f, 1.5f);
+    c.outlineThreshold = clampf(c.outlineThreshold, 0.04f, 0.45f);
+    c.sssStrength = clampf(c.sssStrength, 0.0f, 1.5f);
+    c.sssRadius = clampf(c.sssRadius, 0.5f, 4.0f);
+    c.emissiveBoost = clampf(c.emissiveBoost, 0.0f, 3.0f);
+    c.emissiveThreshold = clampf(c.emissiveThreshold, 0.35f, 1.25f);
+    c.alphaEdgeSmooth = clampf(c.alphaEdgeSmooth, 0.0f, 1.0f);
+    for (int k = 0; k < 3; ++k) {
+        c.celShadowTint[k] = clampf(c.celShadowTint[k], 0.2f, 1.2f);
+        c.celRimColor[k] = clampf(c.celRimColor[k], 0.0f, 2.0f);
+        c.outlineColor[k] = clampf(c.outlineColor[k], 0.0f, 1.0f);
+        c.sssTint[k] = clampf(c.sssTint[k], 0.0f, 1.5f);
+    }
+}
+
+std::string serializeIni(const ViceCelConfig& cfg) {
+    char buf[1024];
+    std::snprintf(
+        buf, sizeof(buf),
+        "[ViceCel]\n"
+        "enabled=%d\n"
+        "preset=%d\n"
+        "global_world_cel=%d\n"
+        "cel_bands=%.3f\n"
+        "cel_smoothness=%.3f\n"
+        "cel_rim=%.3f\n"
+        "outline_strength=%.3f\n"
+        "outline_threshold=%.3f\n"
+        "sss_strength=%.3f\n"
+        "sss_radius=%.3f\n"
+        "emissive_boost=%.3f\n"
+        "emissive_threshold=%.3f\n"
+        "alpha_edge_smooth=%.3f\n",
+        cfg.enabled, cfg.preset, cfg.globalWorldCel,
+        cfg.celBands, cfg.celSmoothness, cfg.celRimStrength,
+        cfg.outlineStrength, cfg.outlineThreshold,
+        cfg.sssStrength, cfg.sssRadius,
+        cfg.emissiveBoost, cfg.emissiveThreshold, cfg.alphaEdgeSmooth);
+    return std::string(buf);
+}
+
+ViceCelConfig parseIni(const std::string& text) {
+    ViceCelConfig cfg = defaultConfig(VICECEL_PRESET_CUSTOM_PEDS);
+    std::istringstream ss(text);
+    std::string line;
+    bool presetApplied = false;
+    while (std::getline(ss, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        size_t pos = 0;
+        while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+        if (pos >= line.size() || line[pos] == '#' || line[pos] == ';' || line[pos] == '[') continue;
+        const size_t eq = line.find('=', pos);
+        if (eq == std::string::npos) continue;
+        const std::string key = line.substr(pos, eq - pos);
+        const std::string val = line.substr(eq + 1);
+        const float f = std::strtof(val.c_str(), nullptr);
+        const int n = std::atoi(val.c_str());
+        if (key == "preset" && !presetApplied) {
+            cfg = defaultConfig(static_cast<ViceCelPreset>(std::clamp(n, 0, 5)));
+            presetApplied = true;
+        } else if (key == "enabled") cfg.enabled = n ? 1 : 0;
+        else if (key == "global_world_cel") cfg.globalWorldCel = n ? 1 : 0;
+        else if (key == "cel_bands") cfg.celBands = f;
+        else if (key == "cel_smoothness") cfg.celSmoothness = f;
+        else if (key == "cel_rim") cfg.celRimStrength = f;
+        else if (key == "outline_strength") cfg.outlineStrength = f;
+        else if (key == "outline_threshold") cfg.outlineThreshold = f;
+        else if (key == "sss_strength") cfg.sssStrength = f;
+        else if (key == "sss_radius") cfg.sssRadius = f;
+        else if (key == "emissive_boost") cfg.emissiveBoost = f;
+        else if (key == "emissive_threshold") cfg.emissiveThreshold = f;
+        else if (key == "alpha_edge_smooth") cfg.alphaEdgeSmooth = f;
+    }
+    sanitizeConfig(cfg);
+    return cfg;
+}
+
+std::vector<MaterialProfile> parseMaterialsJson(const std::string& s) {
+    std::vector<MaterialProfile> out;
+    size_t i = 0;
+    skipWs(s, i);
+    if (i >= s.size() || s[i] != '{') return out;
+    ++i;
+    while (i < s.size()) {
+        skipWs(s, i);
+        if (i < s.size() && s[i] == '}') break;
+        std::string key;
+        if (!readString(s, i, key)) break;
+        skipWs(s, i);
+        if (i >= s.size() || s[i] != ':') break;
+        ++i;
+        skipWs(s, i);
+        if (i >= s.size() || s[i] != '{') {
+            skipValue(s, i);
+        } else {
+            ++i;
+            MaterialProfile mp;
+            mp.key = key;
+            parseHexKey(key, mp.modelKey);
+            while (i < s.size()) {
+                skipWs(s, i);
+                if (i < s.size() && s[i] == '}') {
+                    ++i;
+                    break;
+                }
+                std::string field;
+                if (!readString(s, i, field)) break;
+                skipWs(s, i);
+                if (i >= s.size() || s[i] != ':') break;
+                ++i;
+                float fv = 0.0f;
+                bool bv = false;
+                std::string sv;
+                if (field == "hasEmissive" && readBool(s, i, bv)) mp.hasEmissive = bv;
+                else if (field == "emissiveScale" && readNumber(s, i, fv)) {
+                    mp.emissiveScale = clampf(fv, 0.0f, 5.0f);
+                    if (mp.emissiveScale > 0.05f) mp.hasEmissive = true;
+                } else if (field == "emissiveColor" && readFloat3(s, i, mp.emissiveColor)) {
+                } else if (field == "hasSss" && readBool(s, i, bv)) mp.hasSss = bv;
+                else if (field == "sssStrength" && readNumber(s, i, fv)) {
+                    mp.sssStrength = clampf(fv, 0.0f, 1.5f);
+                    if (mp.sssStrength > 0.02f) mp.hasSss = true;
+                } else if (field == "sssRadius" && readNumber(s, i, fv)) mp.sssRadius = clampf(fv, 0.1f, 2.0f);
+                else if (field == "sssTint" && readFloat3(s, i, mp.sssTint)) {
+                } else if (field == "hasCel" && readBool(s, i, bv)) mp.hasCel = bv;
+                else if (field == "celBands" && readNumber(s, i, fv)) mp.celBands = clampf(fv, 2.0f, 6.0f);
+                else if (field == "celSmoothness" && readNumber(s, i, fv)) mp.celSmoothness = clampf(fv, 0.01f, 0.45f);
+                else if (field == "celRim" && readNumber(s, i, fv)) mp.celRimStrength = clampf(fv, 0.0f, 1.5f);
+                else if (field == "celOutline" && readNumber(s, i, fv)) mp.outlineStrength = clampf(fv, 0.0f, 1.5f);
+                else if (field == "celShadowTint" && readFloat3(s, i, mp.celShadowTint)) {
+                } else if (field == "alphaMode" && readString(s, i, sv)) mp.alphaMode = parseAlphaMode(sv);
+                else if (field == "minOpacity" && readNumber(s, i, fv)) mp.minOpacity = clampf(fv, 0.05f, 1.0f);
+                else if (field == "alphaCutoff" && readNumber(s, i, fv)) mp.alphaCutoff = clampf(fv, 0.05f, 0.95f);
+                else skipValue(s, i);
+
+                skipWs(s, i);
+                if (i < s.size() && s[i] == ',') ++i;
+            }
+            out.push_back(std::move(mp));
+        }
+        skipWs(s, i);
+        if (i < s.size() && s[i] == ',') ++i;
+    }
+    return out;
+}
+
+bool buildPedRegion(
+    const MaterialProfile& profile,
+    float headU, float headV,
+    float feetU, float feetV,
+    float depthMeters,
+    ViceCelPedRegion& out) {
+    if (!std::isfinite(headU) || !std::isfinite(headV) || !std::isfinite(feetU) || !std::isfinite(feetV)) return false;
+    const float vTop = std::min(headV, feetV);
+    const float vBot = std::max(headV, feetV);
+    const float h = std::max(0.04f, vBot - vTop);
+    const float padV = h * 0.14f;
+    const float halfW = clampf(h * 0.36f, 0.03f, 0.42f);
+    const float midU = 0.5f * (headU + feetU);
+
+    const float u0 = clampf(midU - halfW, 0.0f, 1.0f);
+    const float u1 = clampf(midU + halfW, 0.0f, 1.0f);
+    const float v0 = clampf(vTop - padV, 0.0f, 1.0f);
+    const float v1 = clampf(vBot + padV * 0.5f, 0.0f, 1.0f);
+    if (u1 - u0 < 0.01f || v1 - v0 < 0.01f) return false;
+
+    out = {};
+    out.size = sizeof(ViceCelPedRegion);
+    out.modelKey = profile.modelKey;
+    out.uMin = u0;
+    out.vMin = v0;
+    out.uMax = u1;
+    out.vMax = v1;
+    out.depthMeters = clampf(depthMeters, 0.25f, 80.0f);
+    out.celEnabled = profile.hasCel ? 1 : 0;
+    out.celBands = profile.celBands;
+    out.celSmoothness = profile.celSmoothness;
+    out.celRimStrength = profile.celRimStrength;
+    out.outlineStrength = profile.outlineStrength;
+    std::memcpy(out.celShadowTint, profile.celShadowTint, sizeof(out.celShadowTint));
+    out.sssStrength = profile.hasSss ? profile.sssStrength : 0.0f;
+    out.sssRadius = profile.sssRadius;
+    std::memcpy(out.sssTint, profile.sssTint, sizeof(out.sssTint));
+    out.emissiveBoost = profile.hasEmissive ? clampf(profile.emissiveScale * 0.65f, 0.0f, 3.0f) : 0.0f;
+    std::memcpy(out.emissiveTint, profile.emissiveColor, sizeof(out.emissiveTint));
+    out.alphaMode = profile.alphaMode;
+    out.alphaEdgeSmooth = profile.alphaMode == 1 ? 0.65f : 0.25f;
+    return true;
+}
+
+ConstantsGPU packConstants(
+    const ViceCelConfig& rawCfg,
+    const std::vector<ViceCelPedRegion>& regions,
+    int width,
+    int height,
+    bool isLinearTarget) {
+    ViceCelConfig c = rawCfg;
+    sanitizeConfig(c);
+
+    ConstantsGPU gpu{};
+    const float w = static_cast<float>(std::max(1, width));
+    const float h = static_cast<float>(std::max(1, height));
+    gpu.screenSize[0] = w;
+    gpu.screenSize[1] = h;
+    gpu.screenSize[2] = 1.0f / w;
+    gpu.screenSize[3] = 1.0f / h;
+
+    const int n = static_cast<int>(std::min<size_t>(regions.size(), VICECEL_MAX_PED_REGIONS));
+    gpu.globalFlags[0] = c.enabled ? 1.0f : 0.0f;
+    gpu.globalFlags[1] = c.globalWorldCel ? 1.0f : 0.0f;
+    gpu.globalFlags[2] = static_cast<float>(n);
+    gpu.globalFlags[3] = isLinearTarget ? 1.0f : 0.0f;
+
+    gpu.celParams[0] = c.celBands;
+    gpu.celParams[1] = c.celSmoothness;
+    gpu.celParams[2] = c.celRimStrength;
+    gpu.celParams[3] = c.outlineStrength;
+
+    gpu.celShadowTint[0] = c.celShadowTint[0];
+    gpu.celShadowTint[1] = c.celShadowTint[1];
+    gpu.celShadowTint[2] = c.celShadowTint[2];
+    gpu.celShadowTint[3] = c.outlineThreshold;
+
+    gpu.celRimColor[0] = c.celRimColor[0];
+    gpu.celRimColor[1] = c.celRimColor[1];
+    gpu.celRimColor[2] = c.celRimColor[2];
+    gpu.celRimColor[3] = c.sssStrength;
+
+    gpu.outlineColor[0] = c.outlineColor[0];
+    gpu.outlineColor[1] = c.outlineColor[1];
+    gpu.outlineColor[2] = c.outlineColor[2];
+    gpu.outlineColor[3] = c.sssRadius;
+
+    gpu.sssTint[0] = c.sssTint[0];
+    gpu.sssTint[1] = c.sssTint[1];
+    gpu.sssTint[2] = c.sssTint[2];
+    gpu.sssTint[3] = c.emissiveBoost;
+
+    gpu.extra[0] = c.emissiveThreshold;
+    gpu.extra[1] = c.alphaEdgeSmooth;
+    gpu.extra[2] = 0.0f;
+    gpu.extra[3] = 0.0f;
+
+    for (int i = 0; i < n; ++i) {
+        const ViceCelPedRegion& r = regions[static_cast<size_t>(i)];
+        PedRegionGPU& dst = gpu.regions[i];
+        dst.rect[0] = clampf(r.uMin, 0.0f, 1.0f);
+        dst.rect[1] = clampf(r.vMin, 0.0f, 1.0f);
+        dst.rect[2] = clampf(r.uMax, 0.0f, 1.0f);
+        dst.rect[3] = clampf(r.vMax, 0.0f, 1.0f);
+
+        dst.celParams[0] = r.celEnabled ? 1.0f : 0.0f;
+        dst.celParams[1] = clampf(r.celBands, 2.0f, 6.0f);
+        dst.celParams[2] = clampf(r.celSmoothness, 0.01f, 0.45f);
+        dst.celParams[3] = clampf(r.celRimStrength, 0.0f, 1.5f);
+
+        dst.shadowOutline[0] = clampf(r.celShadowTint[0], 0.2f, 1.2f);
+        dst.shadowOutline[1] = clampf(r.celShadowTint[1], 0.2f, 1.2f);
+        dst.shadowOutline[2] = clampf(r.celShadowTint[2], 0.2f, 1.2f);
+        dst.shadowOutline[3] = clampf(r.outlineStrength, 0.0f, 1.5f);
+
+        dst.sssParams[0] = clampf(r.sssTint[0], 0.0f, 1.5f);
+        dst.sssParams[1] = clampf(r.sssTint[1], 0.0f, 1.5f);
+        dst.sssParams[2] = clampf(r.sssTint[2], 0.0f, 1.5f);
+        dst.sssParams[3] = clampf(r.sssStrength, 0.0f, 1.5f);
+
+        dst.emissiveParams[0] = clampf(r.emissiveTint[0], 0.0f, 2.0f);
+        dst.emissiveParams[1] = clampf(r.emissiveTint[1], 0.0f, 2.0f);
+        dst.emissiveParams[2] = clampf(r.emissiveTint[2], 0.0f, 2.0f);
+        dst.emissiveParams[3] = clampf(r.emissiveBoost, 0.0f, 3.0f);
+
+        dst.extraParams[0] = clampf(r.depthMeters, 0.25f, 80.0f);
+        dst.extraParams[1] = clampf(r.sssRadius, 0.1f, 2.0f);
+        dst.extraParams[2] = static_cast<float>(std::clamp(r.alphaMode, 0, 2));
+        dst.extraParams[3] = clampf(r.alphaEdgeSmooth, 0.0f, 1.0f);
+    }
+    return gpu;
+}
+
+bool verifyCoreApi(const ViceCelApi* api, std::string* reason) {
+    if (!api) {
+        if (reason) *reason = "ViceCel.asi (Cel Shading Core mod) is missing. Install ViceCel.asi in mods\\ before launching GTA VI.";
+        return false;
+    }
+    if (api->apiVersion < VICECEL_API_VERSION) {
+        if (reason) *reason = "ViceCel.asi is outdated (API version mismatch). Update ViceCel.asi before launching GTA VI.";
+        return false;
+    }
+    if (!api->isReady || !api->setConfig || !api->getConfig || !api->beginPedFrame || !api->submitPedRegion || !api->endPedFrame || !api->getStatus) {
+        if (reason) *reason = "ViceCel.asi exports an incomplete Core API table.";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace vicecel

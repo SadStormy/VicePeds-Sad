@@ -1,5 +1,6 @@
-// Checks Material Presets: PBR texture role detection, auto-classification across all 9 presets,
-// override resolution, gameMaterial PBR rendering, and fit() metadata embedding (npm test bundles it first).
+// Checks Material Presets: PBR + Alpha (OPAQUE/MASK/BLEND) + Skin Subsurface Scattering (SSS) +
+// Emissive colour/intensity + Toon/Anime Cel Shading (including VRM MToon auto-detection),
+// gameMaterial GLSL rendering, character summaries, and fit() metadata embedding (npm test bundles it first).
 import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -14,6 +15,9 @@ import {
   guessMaterialPreset,
   resolveMaterialPreset,
   serializeMaterials,
+  summarizeCharacterMaterials,
+  hexToRgb01,
+  rgb01ToHex,
 } from "../src/materialpresets.js";
 import { gameMaterial } from "../src/look.js";
 
@@ -21,13 +25,23 @@ globalThis.self = globalThis;
 let bad = 0;
 const check = (ok, what) => (ok ? console.log("ok  ", what) : (bad++, console.log("FAIL", what)));
 
-// 1. All 9 presets defined cleanly.
-check(PRESET_LIST.length === 9, `9 material presets registered (got ${PRESET_LIST.length})`);
-for (const id of ["cloth", "skin", "leather", "glossy", "metal", "eye", "emissive", "hair_cutout", "glass"]) {
+// 1. All 13 presets defined cleanly (including Alpha, Skin SSS, Emissive, Cel Toon/Skin/Hair).
+check(PRESET_LIST.length === 13, `13 material presets registered (got ${PRESET_LIST.length})`);
+for (const id of [
+  "cloth", "skin", "leather", "glossy", "metal", "eye",
+  "emissive", "hair_cutout", "alpha_cutout", "glass",
+  "cel_toon", "cel_skin", "cel_hair",
+]) {
   check(MATERIAL_PRESETS[id]?.id === id, `preset "${id}" present`);
 }
+check(MATERIAL_PRESETS.skin.subsurface >= 0.6, "skin preset enables subsurface scattering by default");
+check(MATERIAL_PRESETS.cel_skin.celEnabled && MATERIAL_PRESETS.cel_skin.subsurface >= 0.5, "cel_skin combines Cel Shading + Skin SSS");
+check(MATERIAL_PRESETS.cel_hair.celEnabled && MATERIAL_PRESETS.cel_hair.alphaMode === "MASK", "cel_hair combines Cel Shading + Alpha MASK");
 
-// 2. PBR map role classifier (complements materials.js pictureRole without breaking it).
+// 2. Color hex <-> RGB01 helpers.
+check(rgb01ToHex(hexToRgb01("#ff5c38")) === "#ff5c38", "hexToRgb01 / rgb01ToHex roundtrip exact");
+
+// 3. PBR map role classifier (complements materials.js pictureRole without breaking it).
 const roleCases = [
   ["Body_ORM.png", "orm"],
   ["Hero_MetallicRoughness.png", "orm"],
@@ -46,7 +60,7 @@ for (const [fn, expected] of roleCases) {
   check(pbrRole(fn) === expected, `pbrRole("${fn}") === "${expected}"`);
 }
 
-// 3. guessMaterialPreset across all 9 presets (both PBR attributes and naming cues + tricky exclusions).
+// 4. guessMaterialPreset across PBR, Alpha, SSS, Emissive, Cel Shading, and VRM MToon metadata.
 const mat = (name, props = {}) => Object.assign(new THREE.MeshStandardMaterial({ name }), props);
 check(guessMaterialPreset(mat("NeonStrip", { emissive: new THREE.Color(0x00ffff), emissiveIntensity: 1.5 })) === "emissive", "emissive color -> emissive");
 check(guessMaterialPreset(mat("Cyber_LED_Trim")) === "emissive", "LED name -> emissive");
@@ -54,54 +68,116 @@ check(guessMaterialPreset(mat("Visor", { transparent: true, opacity: 0.3 })) ===
 check(guessMaterialPreset(mat("Sunglasses_Lens")) === "glass", "Lens name -> glass");
 check(guessMaterialPreset(mat("Eye_Iris_L")) === "eye", "Eye_Iris -> eye");
 check(guessMaterialPreset(mat("Eyelash_Upper")) === "hair_cutout", "Eyelash -> hair_cutout (not eye)");
-check(guessMaterialPreset(mat("HairCards", { alphaTest: 0.5 })) === "hair_cutout", "alphaTest -> hair_cutout");
+check(guessMaterialPreset(mat("LaceTrim", { alphaTest: 0.5 })) === "alpha_cutout", "alphaTest lace -> alpha_cutout");
 check(guessMaterialPreset(mat("ChromePlate", { metalness: 0.9 })) === "metal", "high metalness -> metal");
 check(guessMaterialPreset(mat("Body_Armor")) === "metal", "Body_Armor -> metal (not skin)");
-check(guessMaterialPreset(mat("Face_Skin")) === "skin", "Face_Skin -> skin");
+check(guessMaterialPreset(mat("Face_Skin")) === "skin", "Face_Skin -> skin (with SSS)");
 check(guessMaterialPreset(mat("Leather_Boots")) === "leather", "Leather_Boots -> leather");
 check(guessMaterialPreset(mat("VinylShell", { roughness: 0.15, metalness: 0.0 })) === "glossy", "low roughness dielectric -> glossy");
 check(guessMaterialPreset(mat("Cotton_Shirt", { roughness: 0.85, metalness: 0.0 })) === "cloth", "Cotton_Shirt -> cloth");
+check(guessMaterialPreset(mat("Face_Skin", { userData: { vrmMToon: true } })) === "cel_skin", "VRM MToon Face_Skin -> cel_skin");
+check(guessMaterialPreset(mat("Hair_Front", { userData: { vrmMToon: true } })) === "cel_hair", "VRM MToon Hair -> cel_hair");
+check(guessMaterialPreset(mat("Uniform_Jacket", { userData: { vrmMToon: true } })) === "cel_toon", "VRM MToon outfit -> cel_toon");
+check(guessMaterialPreset(mat("Anime_Jacket")) === "cel_toon", "Anime_Jacket -> cel_toon");
 
-// 4. resolveMaterialPreset honors overrides & clamps values.
+// 5. resolveMaterialPreset honors overrides & clamps values.
 const metalMat = mat("ArmorPlate", { roughness: 0.3, metalness: 0.9 });
 const autoRes = resolveMaterialPreset(metalMat);
 check(autoRes.preset === "metal" && autoRes.metalness === 0.9 && autoRes.roughness === 0.3, "resolveMaterialPreset preserves numeric PBR values when auto-matched");
-const overrideRes = resolveMaterialPreset(metalMat, { preset: "emissive", emissive: 2.4, roughness: 1.5, metalness: -0.2 });
+const overrideRes = resolveMaterialPreset(metalMat, {
+  preset: "cel_skin",
+  emissive: 2.4,
+  emissiveColor: [0.2, 0.9, 1.0],
+  subsurface: 0.78,
+  celBands: 4,
+  celRim: 0.8,
+  celOutline: 0.65,
+  alphaMode: "MASK",
+  roughness: 1.5,
+  metalness: -0.2,
+});
 check(
-  overrideRes.preset === "emissive" && overrideRes.emissive === 2.4 && overrideRes.roughness === 1 && overrideRes.metalness === 0 && overrideRes.carrier === "emissive",
-  "resolveMaterialPreset applies preset switch and clamps out-of-range overrides",
+  overrideRes.preset === "cel_skin" &&
+    overrideRes.celEnabled === true &&
+    overrideRes.celBands === 4 &&
+    overrideRes.subsurface === 0.78 &&
+    overrideRes.emissive === 2.4 &&
+    overrideRes.alphaMode === "MASK" &&
+    overrideRes.roughness === 1 &&
+    overrideRes.metalness === 0,
+  "resolveMaterialPreset applies Alpha/SSS/Emissive/Cel overrides and clamps bounds",
 );
 
-// 5. gameMaterial renders each preset's PBR properties faithfully.
+// 6. gameMaterial renders Alpha, Skin SSS, Emissive, and Cel Shading shader variants.
 const gmMetal = gameMaterial(mat("Armor"), "ArmorMesh", { preset: "metal" });
 check(gmMetal.metalness >= 0.9 && gmMetal.roughness <= 0.3 && !gmMetal.transparent, "gameMaterial(metal) renders metallic PBR");
-const gmGlow = gameMaterial(mat("Neon"), "NeonMesh", { preset: "emissive", emissive: 2.0 });
-check(gmGlow.emissiveIntensity === 2.0 && gmGlow.emissive.r + gmGlow.emissive.g + gmGlow.emissive.b > 0.5, "gameMaterial(emissive) enables emissive glow");
-const gmHair = gameMaterial(mat("Lash"), "eyelash_mesh", { preset: "hair_cutout" });
-check(gmHair.alphaTest === 0.5 && gmHair.side === THREE.DoubleSide && gmHair.visible === true, "gameMaterial(hair_cutout) enables alpha cutout and stays visible on eyelash mesh");
-const gmGlass = gameMaterial(mat("Visor"), "VisorMesh", { preset: "glass" });
-check(gmGlass.transparent === true && gmGlass.opacity <= 0.45 && gmGlass.side === THREE.DoubleSide, "gameMaterial(glass) renders translucent double-sided glass");
+const gmGlow = gameMaterial(mat("Neon"), "NeonMesh", { preset: "emissive", emissive: 2.0, emissiveColor: [0.1, 0.9, 1.0] });
+check(gmGlow.emissiveIntensity === 2.0 && gmGlow.emissive.b > 0.9, "gameMaterial(emissive) enables colored emissive glow");
+const gmHair = gameMaterial(mat("Lash"), "eyelash_mesh", { preset: "cel_hair" });
+check(
+  gmHair.alphaTest === 0.45 && gmHair.side === THREE.DoubleSide && gmHair.visible === true && gmHair.customProgramCacheKey().includes("cel:true"),
+  "gameMaterial(cel_hair) enables alpha cutout, stays visible on eyelash mesh, and activates Cel GLSL",
+);
+const gmSkin = gameMaterial(mat("Head"), "HeadMesh", { preset: "cel_skin" });
+check(
+  gmSkin.customProgramCacheKey().includes("sss:true") && gmSkin.customProgramCacheKey().includes("cel:true"),
+  "gameMaterial(cel_skin) activates both Skin SSS and Cel Shading GLSL passes",
+);
+const gmGlass = gameMaterial(mat("Visor"), "VisorMesh", { preset: "glass", opacity: 0.4 });
+check(gmGlass.transparent === true && Math.abs(gmGlass.opacity - 0.4) < 1e-4 && gmGlass.side === THREE.DoubleSide, "gameMaterial(glass) renders translucent double-sided alpha");
 
-// 6. End-to-end fit() preserves overrides on fitted SkinnedMesh materials and root.userData.characterswap.materials.
+// 7. summarizeCharacterMaterials aggregates Alpha, SSS, Emissive, and Cel Shading cleanly.
+const summary = summarizeCharacterMaterials({
+  Head: resolveMaterialPreset(mat("Head"), { preset: "cel_skin", subsurface: 0.72 }),
+  Hair: resolveMaterialPreset(mat("Hair"), { preset: "cel_hair" }),
+  Visor: resolveMaterialPreset(mat("Visor"), { preset: "emissive", emissive: 2.2, emissiveColor: [0.1, 0.8, 1.0] }),
+});
+check(
+  summary.hasAlpha && summary.alphaMode === "MASK" &&
+    summary.hasSss && summary.sssStrength === 0.72 &&
+    summary.hasEmissive && summary.emissiveScale === 2.2 &&
+    summary.hasCel && summary.celBands === 3 && summary.celRim >= 0.65,
+  "summarizeCharacterMaterials aggregates Alpha, Skin SSS, Emissive, and Cel Shading fields",
+);
+
+// 8. End-to-end fit() preserves overrides on fitted SkinnedMesh materials and embeds materials + materialSummary.
 const bytes = readFileSync(new URL("../test-assets/blocky_mixamo.glb", import.meta.url));
 const gltf = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length), "");
 const src = describeSource({ root: gltf.scene, animations: [], fileName: "blocky_mat.glb", name: "blocky_mat" });
 const map = autoMap(src.info, TARGETS.male);
 const firstMat = [].concat(src.meshes[0].material)[0];
 const matKey = firstMat.name || src.meshes[0].name || "material_0";
-const overrides = new Map([[matKey, { preset: "metal", roughness: 0.18, metalness: 0.92, specular: 0.95, emissive: 0.4 }]]);
+const overrides = new Map([[matKey, {
+  preset: "cel_skin",
+  roughness: 0.48,
+  metalness: 0.0,
+  specular: 0.42,
+  subsurface: 0.70,
+  emissive: 0.4,
+  celEnabled: true,
+  celBands: 3,
+  alphaMode: "MASK",
+}]]);
 
 const ser = serializeMaterials(src, overrides);
-check(ser[matKey]?.preset === "metal" && ser[matKey].metalness === 0.92 && ser[matKey].roughness === 0.18, "serializeMaterials captures per-material overrides");
+check(ser[matKey]?.preset === "cel_skin" && ser[matKey].subsurface === 0.7 && ser[matKey].celEnabled === true, "serializeMaterials captures Alpha/SSS/Emissive/Cel overrides");
 
 const fitted = fit(src, map, TARGETS.male, { materials: overrides });
 const outMat = [].concat(fitted.meshes[0].material)[0];
 const embedded = fitted.root.userData.characterswap.materials;
+const embeddedSummary = fitted.root.userData.characterswap.materialSummary;
 check(
-  Math.abs(outMat.metalness - 0.92) < 1e-4 && Math.abs(outMat.roughness - 0.18) < 1e-4 && outMat.userData?.vpMaterial?.preset === "metal",
-  "fit() applies material preset overrides onto exported StandardMaterial + vpMaterial userData",
+  Math.abs(outMat.roughness - 0.48) < 1e-4 && outMat.alphaTest === 0.5 && outMat.userData?.vpMaterial?.celEnabled === true,
+  "fit() applies material overrides onto exported StandardMaterial + vpMaterial userData",
 );
-check(embedded?.[matKey]?.preset === "metal" && embedded[matKey].emissive === 0.4, "fit() embeds materials map in root.userData.characterswap.materials");
+check(
+  embedded?.[matKey]?.preset === "cel_skin" &&
+    embeddedSummary?.hasCel === true &&
+    embeddedSummary?.hasSss === true &&
+    embeddedSummary?.hasAlpha === true &&
+    embeddedSummary?.hasEmissive === true,
+  "fit() embeds materials map and materialSummary in root.userData.characterswap",
+);
 
 console.log(bad ? `${bad} failed` : "all good");
 process.exit(bad ? 1 : 0);

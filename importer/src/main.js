@@ -12,7 +12,7 @@ import { animationPanel } from "./gameanims.js";
 import { rigPanel } from "./rigpanel.js";
 import { texturePanel } from "./texturepanel.js";
 import { isPicture } from "./materials.js";
-import { MATERIAL_PRESETS } from "./materialpresets.js";
+import { MATERIAL_PRESETS, resolveMaterialPreset } from "./materialpresets.js";
 import { autoPhysics, PhysicsPreview } from "./physics.js";
 import { physicsPanel } from "./physicspanel.js";
 import { autoFaceMap, FacialPreview } from "./facemap.js";
@@ -470,22 +470,26 @@ const textures = texturePanel({
   },
   resetMaterials(mode) {
     state.materials.clear();
-    if (mode === "cloth" && state.src) {
-      const cloth = MATERIAL_PRESETS.cloth;
+    if ((mode === "cloth" || mode === "anime") && state.src) {
       for (const mesh of state.src.meshes) {
         for (const m of [].concat(mesh.material || [])) {
           if (!m) continue;
           const key = m.name || mesh.name;
-          state.materials.set(key, {
-            preset: cloth.id,
-            roughness: cloth.roughness,
-            metalness: cloth.metalness,
-            specular: cloth.specular,
-            emissive: cloth.emissive,
-            alphaMode: cloth.alphaMode,
-            alphaCutoff: cloth.alphaCutoff,
-            carrier: cloth.carrier,
-          });
+          if (mode === "cloth") {
+            const cloth = MATERIAL_PRESETS.cloth;
+            state.materials.set(key, { ...cloth, preset: cloth.id });
+          } else {
+            const guessed = resolveMaterialPreset(m, null, [mesh.name || ""]);
+            const base =
+              guessed.preset === "skin" || guessed.preset === "cel_skin"
+                ? MATERIAL_PRESETS.cel_skin
+                : guessed.preset === "hair_cutout" || guessed.preset === "cel_hair" || guessed.preset === "alpha_cutout"
+                  ? MATERIAL_PRESETS.cel_hair
+                  : guessed.preset === "emissive" || guessed.preset === "glass" || guessed.preset === "eye"
+                    ? { ...MATERIAL_PRESETS[guessed.preset], celEnabled: true, celBands: 3, celRim: 0.55, celOutline: 0.45 }
+                    : MATERIAL_PRESETS.cel_toon;
+            state.materials.set(key, { ...base, preset: base.id });
+          }
         }
       }
     }

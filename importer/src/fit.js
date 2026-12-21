@@ -9,7 +9,7 @@ import { SLOTS, SLOT } from "./bonemap.js";
 import { rest } from "./skeleton.js";
 import { isMissing, placeJoints, splitsFor, split, toShare } from "./placing.js";
 import { serializePhysics } from "./physics.js";
-import { resolveMaterialPreset, serializeMaterials } from "./materialpresets.js";
+import { resolveMaterialPreset, serializeMaterials, summarizeCharacterMaterials } from "./materialpresets.js";
 import { FACIAL_BONE_TARGETS, serializeFacial, synthesizeFacialRig } from "./facemap.js";
 
 const SPINE = ["SKEL_Spine_Root", "SKEL_Spine0", "SKEL_Spine1", "SKEL_Spine2", "SKEL_Spine3", "SKEL_Spine4", "SKEL_Spine5", "SKEL_Spine6"];
@@ -197,22 +197,29 @@ function toStandard(m, materialOverrides, meshName = "") {
   }
   const key = m.name || meshName;
   const ov = materialOverrides?.get?.(key) || materialOverrides?.get?.(m.name);
+  const res = resolveMaterialPreset(m, ov, [meshName]);
   if (ov) {
-    const res = resolveMaterialPreset(m, ov, [meshName]);
     s.roughness = res.roughness;
     s.metalness = res.metalness;
     if (res.emissive > 0.01) {
-      if (s.emissive.r + s.emissive.g + s.emissive.b < 0.05) s.emissive.setRGB(1, 1, 1);
+      const ec = res.emissiveColor || [1, 1, 1];
+      s.emissive.setRGB(ec[0], ec[1], ec[2]);
       s.emissiveIntensity = res.emissive;
     }
     if (res.alphaMode === "MASK") {
       s.alphaTest = res.alphaCutoff ?? 0.5;
       s.transparent = false;
+      s.opacity = 1;
     } else if (res.alphaMode === "BLEND") {
       s.transparent = true;
+      s.opacity = res.opacity ?? 0.5;
+    } else {
+      s.alphaTest = 0;
+      s.transparent = false;
+      s.opacity = 1;
     }
-    s.userData = { ...(s.userData || {}), vpMaterial: res };
   }
+  s.userData = { ...(s.userData || {}), vpMaterial: res };
   return s;
 }
 
@@ -669,6 +676,7 @@ export function fit(src, map, target, options = {}) {
 
     const serializedPhysics = serializePhysics(physList, target);
     const serializedMaterials = serializeMaterials(src, options.materials);
+    const materialSummary = Object.keys(serializedMaterials).length ? summarizeCharacterMaterials(serializedMaterials) : null;
     const serializedFacial = serializeFacial(faceMap, usedFacialBones);
 
     root.userData.characterswap = {
@@ -679,7 +687,7 @@ export function fit(src, map, target, options = {}) {
       boneMap: Object.fromEntries([...map].map(([slot, i]) => [slot, src.bones[i].name])),
       ...(placed.size ? { placed: [...placed.keys()] } : {}),
       ...(serializedPhysics.length ? { physics: serializedPhysics } : {}),
-      ...(Object.keys(serializedMaterials).length ? { materials: serializedMaterials } : {}),
+      ...(Object.keys(serializedMaterials).length ? { materials: serializedMaterials, materialSummary } : {}),
       ...(serializedFacial ? { facial: serializedFacial } : {}),
     };
     // Where each joint ended up, and how to say a place as a share of the height (for placing by hand).

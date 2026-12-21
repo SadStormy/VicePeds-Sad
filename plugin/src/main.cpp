@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "bone_budget.h"
+#include "cel_bridge.h"
 #include "custom.h"
 #include "facial.h"
 #include "follow.h"
@@ -262,6 +263,10 @@ void loadSettings() {
     g_welcome = GetPrivateProfileIntW(L"menu", L"welcome", 1, g_iniPath.c_str()) != 0;
     jiggle::setMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"jiggle", 2, g_iniPath.c_str())));
     facial::setMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"facial", 2, g_iniPath.c_str())));
+    cel_bridge::setPreset(static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_preset", 1, g_iniPath.c_str())));
+    cel_bridge::setSssLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_sss", 2, g_iniPath.c_str())));
+    cel_bridge::setOutlineLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_outline", 2, g_iniPath.c_str())));
+    cel_bridge::setEmissiveLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_emissive", 2, g_iniPath.c_str())));
     preview::setHidePlayer(g_hideMe);
 }
 
@@ -868,6 +873,38 @@ void buildSettings(Page& p) {
                            -1, "Test or lock a facial expression on the player",
                            facial::moodName(facial::moodOverride())});
     }
+    p.items.push_back({"Cel shading (Toon / Anime)", [] {
+                           if (!cel_bridge::connected()) return notifyf("REQUIRED: Install ViceCel.asi in mods\\ before launching GTA VI");
+                           const int next = (cel_bridge::preset() + 1) % 6;
+                           cel_bridge::setPreset(next);
+                           saveValue(L"menu", L"cel_preset", std::to_wstring(next));
+                       },
+                       -1, "Powered by required ViceCel.asi Core mod (F4 cycles anytime)",
+                       cel_bridge::connected() ? cel_bridge::presetLabel(cel_bridge::preset()) : "MISSING ViceCel.asi"});
+    p.items.push_back({"Skin subsurface scattering", [] {
+                           if (!cel_bridge::connected()) return notifyf("REQUIRED: Install ViceCel.asi in mods\\ before launching GTA VI");
+                           const int next = (cel_bridge::sssLevel() + 1) % 4;
+                           cel_bridge::setSssLevel(next);
+                           saveValue(L"menu", L"cel_sss", std::to_wstring(next));
+                       },
+                       -1, "Warm hemoglobin scatter across custom character skin",
+                       cel_bridge::connected() ? cel_bridge::sssLabel(cel_bridge::sssLevel()) : "Needs ViceCel.asi"});
+    p.items.push_back({"Anime ink outlines", [] {
+                           if (!cel_bridge::connected()) return notifyf("REQUIRED: Install ViceCel.asi in mods\\ before launching GTA VI");
+                           const int next = (cel_bridge::outlineLevel() + 1) % 4;
+                           cel_bridge::setOutlineLevel(next);
+                           saveValue(L"menu", L"cel_outline", std::to_wstring(next));
+                       },
+                       -1, "Sobel cel-shading edge outline weight in ViceCel Core",
+                       cel_bridge::connected() ? cel_bridge::outlineLabel(cel_bridge::outlineLevel()) : "Needs ViceCel.asi"});
+    p.items.push_back({"Emissive glow & bloom", [] {
+                           if (!cel_bridge::connected()) return notifyf("REQUIRED: Install ViceCel.asi in mods\\ before launching GTA VI");
+                           const int next = (cel_bridge::emissiveLevel() + 1) % 4;
+                           cel_bridge::setEmissiveLevel(next);
+                           saveValue(L"menu", L"cel_emissive", std::to_wstring(next));
+                       },
+                       -1, "Custom material emissive intensity & HDR bloom",
+                       cel_bridge::connected() ? cel_bridge::emissiveLabel(cel_bridge::emissiveLevel()) : "Needs ViceCel.asi"});
     p.items.push_back(heading("For testing the mod"));
     p.items.push_back({"Clearance diagnostic", [] {
                            if (!g_adjustCamera) return notifyf("Enable camera adjustment first");
@@ -1660,68 +1697,13 @@ void welcomeTick() {
     else welcome::draw(keyName(bound(kBindMenu)).c_str(), strength, preview::aspect());
 }
 
-// Optional emissive intensity scale per character from loader\materials.json & VicePeds.materials.json.
-std::map<uint64_t, float> g_emissiveByKey;
-float g_jasonEmissive = 0.0f;
-float g_luciaEmissive = 0.0f;
-
-void loadEmissiveScales(const std::wstring& modsDir) {
-    g_emissiveByKey.clear();
-    g_jasonEmissive = g_luciaEmissive = 0.0f;
-    for (const std::wstring& rel : {L"\\Custom Characters\\loader\\materials.json", L"\\VicePeds.materials.json"}) {
-        std::ifstream f(modsDir + rel, std::ios::binary);
-        if (!f) continue;
-        std::ostringstream ss;
-        ss << f.rdbuf();
-        const std::string s = ss.str();
-        // Scan top-level entries for "emissiveScale": <float>
-        size_t pos = 0;
-        while ((pos = s.find("\"emissiveScale\"", pos)) != std::string::npos) {
-            const size_t colon = s.find(':', pos + 15);
-            if (colon == std::string::npos) break;
-            const float val = std::strtof(s.c_str() + colon + 1, nullptr);
-            if (val > 0.05f) {
-                // Walk backwards to the enclosing key ("<16hex>", "jason", or "lucia").
-                size_t brace = s.rfind('{', pos);
-                if (brace != std::string::npos) {
-                    const size_t q2 = s.rfind('"', brace);
-                    const size_t q1 = q2 != std::string::npos && q2 > 0 ? s.rfind('"', q2 - 1) : std::string::npos;
-                    if (q1 != std::string::npos) {
-                        const std::string key = s.substr(q1 + 1, q2 - q1 - 1);
-                        if (key == "jason") g_jasonEmissive = val;
-                        else if (key == "lucia") g_luciaEmissive = val;
-                        else if (key.size() == 16) {
-                            char* end = nullptr;
-                            const uint64_t mk = std::strtoull(key.c_str(), &end, 16);
-                            if (end && end == key.c_str() + 16) g_emissiveByKey[mk] = val;
-                        }
-                    }
-                }
-            }
-            pos = colon + 1;
-        }
-    }
-}
-
-void applyEmissiveScale(Ped ped) {
-    if (!ped.valid() || !ENTITY::DOES_ENTITY_EXIST(ped)) return;
-    if (g_emissiveByKey.empty() && g_jasonEmissive <= 0.0f && g_luciaEmissive <= 0.0f) return;
-    constexpr uint64_t kJasonKey = 0xFBF1DAE41545B75Dull;
-    constexpr uint64_t kLuciaKey = 0x6B13B6B43F959856ull;
-    const uint64_t model = vh::invoke<uint64_t>(0x6DEF2C9A2589560Cull, ped);
-    float scale = 0.0f;
-    if (const auto it = g_emissiveByKey.find(model); it != g_emissiveByKey.end()) scale = it->second;
-    else if (model == kJasonKey) scale = g_jasonEmissive;
-    else if (model == kLuciaKey) scale = g_luciaEmissive;
-    if (scale > 0.05f) PED::SET_PED_EMISSIVE_SCALE(ped, std::min(scale, 5.0f));
-}
-
 void onUnload() {
     bone_budget::shared().clearAll(
         [](Ped p, int t) { vh_ext::clearBoneRotation(p, t); },
         [](Ped p, int t) { vh_ext::clearBoneTransform(p, t); });
     jiggle::clearAll();
     facial::clearAll();
+    cel_bridge::onUnload();
     lead::remove();
 }
 
@@ -1737,7 +1719,10 @@ void scriptMain() {
     vh_ext::init();
     jiggle::init(modsDir);
     facial::init(modsDir);
-    loadEmissiveScales(modsDir);
+    const bool hasCelCore = cel_bridge::init(modsDir);
+    if (!hasCelCore) {
+        showNotification("VicePeds: REQUIRED ViceCel.asi (Cel Shading Core mod) is missing from mods\\");
+    }
     if (GetPrivateProfileIntW(L"menu", L"clearance_once", 0, g_iniPath.c_str()) &&
         WritePrivateProfileStringW(L"menu", L"clearance_once", nullptr, g_iniPath.c_str())) clearance::start();
     style::init(g_module);   // the menu's pictures, into mods/VicePeds
@@ -1747,12 +1732,13 @@ void scriptMain() {
         g_characters = now.loaded;
         const std::wstring mods = custom::folder().substr(0, custom::folder().find_last_of(L"\\/") + 1);
         const auto there = [&](const wchar_t* rel) { return GetFileAttributesW((mods + rel).c_str()) != INVALID_FILE_ATTRIBUTES; };
-        char line[300];
+        char line[360];
         snprintf(line, sizeof(line),
                  "VicePeds: custom characters: loader %s, %zu loaded, %zu left out, %zu waiting for a restart; "
-                 "CustomCharacters.dll %s, vicerpf_mods.dll %s, rpf\\common.rpf %s",
+                 "CustomCharacters.dll %s, vicerpf_mods.dll %s, ViceCel.asi %s, rpf\\common.rpf %s",
                  now.loader ? "installed" : "missing", now.loaded.size(), now.leftOut.size(), now.added.size(),
                  there(L"CustomCharacters.dll") ? "there" : "MISSING", there(L"vicerpf_mods.dll") ? "there" : "MISSING",
+                 hasCelCore ? cel_bridge::modVersion() : "MISSING (REQUIRED)",
                  there(L"rpf\\common.rpf") ? "there" : "missing");
         logLine(line);
         for (const custom::LeftOut& c : now.leftOut) {
@@ -1811,7 +1797,7 @@ void scriptMain() {
         }
         follow::tick(g_adjustCamera && g_stack.empty() && preview::state() == preview::State::None);
         movement::tick(follow::modelHeight(), follow::active());
-        // Drive dynamic jiggle physics, facial animation/lip-sync, and emissive material scale via ViceHook.
+        // Drive dynamic jiggle physics, facial animation/lip-sync, and ViceCel Core materials (Alpha/SSS/Emissive/Cel).
         {
             const Ped me = PLAYER::PLAYER_PED_ID();
             const std::vector<Ped>& spawned = people::active();
@@ -1827,8 +1813,7 @@ void scriptMain() {
                     return vh_ext::setBoneTransform(p, t, tx, ty, tz, sx, sy, sz);
                 },
                 [](Ped p, int t) { vh_ext::clearBoneTransform(p, t); });
-            applyEmissiveScale(me);
-            for (const Ped& npc : spawned) applyEmissiveScale(npc);
+            cel_bridge::tick(me, spawned);
         }
         preview::want(show, follow::heightOf(show));
         // Left / Right turn the preview while held (unless a menu key was moved onto them).

@@ -268,7 +268,7 @@ def make(source, name, out):
         if extra_info.get("facial"):
             about["facial"] = extra_info["facial"]
         if extra_info.get("materials"):
-            about["materials"] = extra_info["materials"]
+            about["materials"] = install.summarize_materials(extra_info)
         for k, b in blobs.items():
             data += bytes(-len(data) % 16)
             about["parts"][k] = [len(data), len(b), hashlib.sha256(b).hexdigest()]

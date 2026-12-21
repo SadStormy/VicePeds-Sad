@@ -1,10 +1,9 @@
-// How a model looks in the game. The installer (tools/zdd/atlas.py) keeps a part's colour image, colour and surface
-// (normal) image, and the game draws the result solid on one cloth material. Metal, glass, glow, gloss and see-through
-// settings of the file don't get there, so showing them makes a model look faded or hollow when it won't be.
+// How a model looks in the game: honours per-material Alpha (OPAQUE/MASK/BLEND), Skin Subsurface Scattering (SSS),
+// Emissive colour & intensity, and Toon/Anime Cel Shading (matching atlas.py + ViceCel.asi).
 import * as THREE from "three";
 import { resolveMaterialPreset } from "./materialpresets.js";
 
-const SKIP = /eyelash|teeth|tongue/i; // meshes the installer leaves out (atlas.py and build.py: SKIP)
+const SKIP = /eyelash|teeth|tongue/i; // meshes the installer leaves out unless kept (atlas.py and build.py: SKIP)
 const images = new WeakMap(); // image -> what studyImage found
 const bumps = new WeakMap(); // image -> what greenPointsDown found
 
@@ -73,13 +72,19 @@ export function studyImage(texture) {
   return out;
 }
 
-// The material that shows M as the game will, honoring its Material Preset (or auto-classified preset).
+// The material that shows M as the game + ViceCel Core will, honoring Alpha, Skin SSS, Emissive, and Cel Shading.
 export function gameMaterial(m, meshName, presetOverride) {
   const way = m.normalMap ? greenPointsDown(m.normalMap) : 0;
   const bumpy = Math.abs(way) >= 0.08;
   const p = resolveMaterialPreset(m, presetOverride || m.userData?.vpMaterial, [meshName || ""]);
   const isMask = p.alphaMode === "MASK";
   const isBlend = p.alphaMode === "BLEND";
+  const hasSss = (p.subsurface || 0) > 0.01;
+  const hasCel = !!p.celEnabled;
+  const emisCol = p.emissive > 0
+    ? new THREE.Color(p.emissiveColor[0], p.emissiveColor[1], p.emissiveColor[2])
+    : new THREE.Color(0, 0, 0);
+
   const s = new THREE.MeshStandardMaterial({
     name: m.name,
     color: m.color ? m.color.clone() : new THREE.Color(1, 1, 1),
@@ -87,35 +92,97 @@ export function gameMaterial(m, meshName, presetOverride) {
     normalMap: bumpy ? m.normalMap : null,
     roughnessMap: m.roughnessMap || null,
     metalnessMap: m.metalnessMap || null,
+    alphaMap: isMask || isBlend ? (m.alphaMap || null) : null,
     emissiveMap: p.emissive > 0 ? (m.emissiveMap || m.map || null) : null,
-    emissive: p.emissive > 0 ? (m.emissive && (m.emissive.r + m.emissive.g + m.emissive.b) > 0.01 ? m.emissive.clone() : new THREE.Color(1, 1, 1)) : new THREE.Color(0, 0, 0),
+    emissive: emisCol,
     emissiveIntensity: p.emissive > 0 ? p.emissive : 0,
     side: isMask || isBlend ? THREE.DoubleSide : (m.side ?? THREE.FrontSide),
     roughness: p.roughness,
     metalness: p.metalness,
     transparent: isBlend,
-    opacity: isBlend ? Math.min(0.45, m.opacity ?? 0.35) : 1,
+    opacity: isBlend ? p.opacity : 1,
     alphaTest: isMask ? p.alphaCutoff : 0,
+    depthWrite: !isBlend,
   });
   if (bumpy) s.normalScale.set(Math.sign(m.normalScale?.x) || 1, (Math.sign(m.normalScale?.y) || 1) * (way > 0 ? -1 : 1));
   s.visible = m.visible !== false && (!SKIP.test(meshName || "") || isMask);
+  s.userData = { ...(s.userData || {}), vpMaterial: p };
+
   const { clear, mean } = studyImage(m.map);
   const flattenAlpha = clear && !isMask && !isBlend;
   const rest = new THREE.Vector3(...mean);
+  const sssTint = new THREE.Vector3(...(p.sssTint || [1.0, 0.36, 0.22]));
+  const celShadow = new THREE.Vector3(...(p.celShadowTint || [0.80, 0.76, 0.92]));
+
   s.onBeforeCompile = (shader) => {
+    let header = "";
     if (flattenAlpha) {
-      // See-through pixels on opaque carriers get the average colour of solid ones, as atlas.py's opaque() does.
       shader.uniforms.restColor = { value: rest };
-      shader.fragmentShader = "uniform vec3 restColor;\n" + shader.fragmentShader.replace("#include <map_fragment>", `
+      header += "uniform vec3 restColor;\n";
+      shader.fragmentShader = shader.fragmentShader.replace("#include <map_fragment>", `
         vec4 seen = texture2D(map, vMapUv);
         diffuseColor.rgb *= pow(mix(restColor, pow(max(seen.rgb, 0.0), vec3(1.0 / 2.2)), seen.a), vec3(2.2));`);
     }
+    if (hasSss) {
+      shader.uniforms.uSssStrength = { value: p.subsurface };
+      shader.uniforms.uSssTint = { value: sssTint };
+      header += "uniform float uSssStrength;\nuniform vec3 uSssTint;\n";
+    }
+    if (hasCel) {
+      shader.uniforms.uCelBands = { value: p.celBands };
+      shader.uniforms.uCelSmooth = { value: p.celSmoothness };
+      shader.uniforms.uCelShadow = { value: celShadow };
+      shader.uniforms.uCelRim = { value: p.celRim };
+      shader.uniforms.uCelOutline = { value: p.celOutline };
+      header += "uniform float uCelBands;\nuniform float uCelSmooth;\nuniform vec3 uCelShadow;\nuniform float uCelRim;\nuniform float uCelOutline;\n";
+    }
+    if (header) shader.fragmentShader = header + shader.fragmentShader;
+
     // The game works out a surface image's third channel from the other two; some files leave it empty.
     shader.fragmentShader = shader.fragmentShader.replace("#include <normal_fragment_maps>",
       THREE.ShaderChunk.normal_fragment_maps.replace("mapN.xy *= normalScale;",
         "mapN.z = sqrt(max(0.0, 1.0 - dot(mapN.xy, mapN.xy)));\n\tmapN.xy *= normalScale;"));
+
+    if (hasSss || hasCel) {
+      let post = "#include <opaque_fragment>\n";
+      if (hasSss) {
+        // Pre-integrated wrap-diffuse warm skin subsurface scatter across terminator & grazing rim.
+        post += `
+        {
+          float vpNdotV = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+          float vpLuma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+          float vpTerm = smoothstep(0.03, 0.45, vpLuma) * (1.0 - smoothstep(0.45, 0.85, vpLuma));
+          float vpBack = pow(1.0 - vpNdotV, 2.5) * 0.45;
+          gl_FragColor.rgb += diffuseColor.rgb * uSssTint * (vpTerm * 0.42 + vpBack) * uSssStrength;
+        }`;
+      }
+      if (hasCel) {
+        // Stepped anime/toon cel shading + shadow chroma shift + Fresnel rim + edge ink outline.
+        post += `
+        {
+          float vpY = max(dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+          vec3 vpChroma = gl_FragColor.rgb / vpY;
+          float vpYc = clamp(vpY, 0.0, 1.0);
+          float vpSc = vpYc * max(uCelBands, 2.0);
+          float vpIdx = floor(vpSc);
+          float vpFrac = fract(vpSc);
+          float vpSoft = clamp(uCelSmooth, 0.01, 0.45);
+          float vpStepped = (vpIdx + smoothstep(0.5 - vpSoft, 0.5 + vpSoft, vpFrac)) / max(uCelBands, 2.0);
+          float vpToonY = mix(vpStepped, vpYc, 0.12) + max(vpY - 1.0, 0.0);
+          float vpShadW = 1.0 - smoothstep(0.18, 0.62, vpToonY);
+          vec3 vpCol = mix(vpChroma, vpChroma * uCelShadow, vpShadW * 0.65) * vpToonY;
+          float vpNdotV = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+          float vpRim = smoothstep(0.55, 0.88, 1.0 - vpNdotV) * uCelRim * 0.45;
+          vpCol += vec3(1.0, 0.96, 0.92) * vpRim;
+          float vpInk = smoothstep(0.76, 0.93, 1.0 - vpNdotV) * clamp(uCelOutline, 0.0, 1.0);
+          vpCol = mix(vpCol, vec3(0.05, 0.04, 0.07), vpInk * 0.80);
+          gl_FragColor.rgb = max(vpCol, 0.0);
+        }`;
+      }
+      shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", post);
+    }
   };
-  s.customProgramCacheKey = () => `game-look ${flattenAlpha} ${p.preset}`;
+  s.customProgramCacheKey = () => `game-look ${flattenAlpha} ${p.preset} sss:${hasSss} cel:${hasCel}`;
   return s;
 }
 

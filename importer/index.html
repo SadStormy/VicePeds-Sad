@@ -311,20 +311,37 @@
     </div>
     <div id="texPanel" class="hidden">
       <div class="top"><b>Textures &amp; Materials</b><span id="texCount"></span><button id="texClose" title="Close (Esc)">✕</button></div>
-      <p>Drop images (colour, normal, roughness/metal/ORM, emissive) or click a part to assign its PBR material preset.</p>
+      <p>Drop images (colour, normal, roughness/metal/ORM, emissive, alpha) or pick a part to tune PBR, Alpha, Skin SSS, Emissive &amp; Anime Cel Shading.</p>
       <div class="row"><button id="texChoose">Choose images…</button><button id="texBlend" title="Get the colors back from the Blender file this model came from. Needs Blender">From .blend file</button></div>
-      <div class="row"><button id="texAutoMat" title="Auto-detect material presets from names and PBR channels">Auto presets</button><button id="texClassicMat" title="Reset every part to VicePeds' original matte cloth">Classic cloth</button></div>
+      <div class="row"><button id="texAutoMat" title="Auto-detect PBR, SSS, Alpha &amp; MToon Cel presets">Auto presets</button><button id="texAnimeMat" title="Apply Anime Cel Shading + Skin SSS + Hair Alpha across the character">Anime Cel</button><button id="texClassicMat" title="Reset every part to VicePeds' original matte cloth">Classic</button></div>
       <input id="texInput" type="file" multiple class="hidden" accept=".png,.jpg,.jpeg,.tga,.tif,.tiff,.webp,.bmp,.gif">
       <div id="texParts"></div>
       <div id="texPick" class="hidden">
         <div class="row"><b id="texPickName"></b><button id="texFlip" title="For an image that sits on the model the wrong way up">Flip image</button></div>
         <div id="texMatBox">
           <select id="texPreset" title="Material preset"></select>
+          <div class="row" style="margin-top:4px;gap:6px">
+            <select id="texAlphaMode" title="Alpha mode" style="flex:1">
+              <option value="OPAQUE">Alpha: Opaque</option>
+              <option value="MASK">Alpha: Cutout (MASK)</option>
+              <option value="BLEND">Alpha: Translucent</option>
+            </select>
+            <label class="check" style="margin:0;white-space:nowrap" title="Enable Anime / Toon Cel Shading via ViceCel Core"><input id="texCel" type="checkbox"> Cel Toon</label>
+          </div>
           <div class="matgrid">
             <span>Roughness</span><input id="texRough" type="range" min="0" max="1" step="0.01" value="0.85"><span id="texRoughVal">0.85</span>
             <span>Metallic</span><input id="texMetal" type="range" min="0" max="1" step="0.01" value="0"><span id="texMetalVal">0.00</span>
             <span>Specular</span><input id="texSpec" type="range" min="0" max="1" step="0.01" value="0.20"><span id="texSpecVal">0.20</span>
+            <span>Opacity</span><input id="texOpacity" type="range" min="0.05" max="1" step="0.01" value="1"><span id="texOpacityVal">1.00</span>
+            <span>Skin SSS</span><input id="texSss" type="range" min="0" max="1" step="0.02" value="0"><span id="texSssVal">0.00</span>
             <span>Emissive</span><input id="texEmis" type="range" min="0" max="5" step="0.05" value="0"><span id="texEmisVal">0.00</span>
+            <span>Cel Bands</span><input id="texCelBands" type="range" min="2" max="6" step="0.5" value="3"><span id="texCelBandsVal">3.0</span>
+            <span>Cel Rim</span><input id="texCelRim" type="range" min="0" max="1.5" step="0.05" value="0.45"><span id="texCelRimVal">0.45</span>
+            <span>Outline</span><input id="texCelOutline" type="range" min="0" max="1.5" step="0.05" value="0.45"><span id="texCelOutlineVal">0.45</span>
+          </div>
+          <div class="row" style="margin-top:4px;font-size:11px;color:var(--dim);align-items:center">
+            <label style="display:flex;align-items:center;gap:4px">Emissive tint <input id="texEmisCol" type="color" value="#ffffff" style="width:24px;height:18px;padding:0;border:none"></label>
+            <label style="display:flex;align-items:center;gap:4px">SSS tint <input id="texSssCol" type="color" value="#ff5c38" style="width:24px;height:18px;padding:0;border:none"></label>
           </div>
         </div>
         <p id="texNone">No images yet. Drop some here, or choose them above.</p>

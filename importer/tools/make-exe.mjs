@@ -31,7 +31,7 @@ for (const rel of ["electron", "art", "data", "index.html"]) copy(`importer/${re
 copy("importer/dist/app.js");
 for (const rel of ["tools/zdd", "tools/characters", "tools/blender"])
   copy(rel, (f) => fs.statSync(f).isDirectory() ? !/__pycache__|[\\/]loader$/.test(f) : /\.py$/.test(f) && !/[\\/](test_|size_test|setup\.py)/.test(f));
-for (const rel of ["tools/characters/loader/target/release/CustomCharacters.exe", "build/Release/CustomCharacters.dll", "build/modloader/Release/vicerpf_mods.dll", "external/vicerpf/target/release/vicerpf.exe",
+for (const rel of ["tools/characters/loader/target/release/CustomCharacters.exe", "build/Release/CustomCharacters.dll", "build/Release/ViceCel.asi", "celshading/shaders/cel_core.hlsl", "build/modloader/Release/vicerpf_mods.dll", "external/vicerpf/target/release/vicerpf.exe",
   "external/vicerpf-carve/target/release/vicerpf.exe", "tools/data/names.txt", "tools/data/kits.json", "LICENSE", "THIRD-PARTY-NOTICES.md", "licenses/rust-crates.txt"]) copy(rel);
 
 const exe = path.join(out, `${NAME}.exe`);

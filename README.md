@@ -14,14 +14,13 @@
 ![The VicePeds menu in front of a Vice City sunset](docs/images/Spiderman-Preview-Menu.png)
 ![Spiderman In Game](docs/images/Spiderman-In-The-World.png)
 
-VicePeds is two things that work together:
+VicePeds works as three tightly integrated pieces:
 
 | | What it does |
 | --- | --- |
-| **The mod** | A menu in the game (**F3**). Turn into any of about 1,400 of the game's own characters, or into your custom ones, with a live preview before you pick. |
-| **The importer** | A Windows app. Drop in a 3D character, check how it moves, and put it into the game as a new person or in Jason's or Lucia's place. No modelling skills needed. |
-
-The mod works on its own if you only want the game's own characters.
+| **ViceCel Core (`ViceCel.asi`)** | **Required before launching the game.** D3D12 Core rendering mod (using ViceHook `presentRegister`) providing **Cel Shading (Toon / Anime)**, **Skin Subsurface Scattering (SSS)**, **Emissive HDR bloom**, and **Alpha cutout edge refinement** (`F4` cycles presets anytime). See [celshading/README.md](celshading/README.md). |
+| **VicePeds Mod (`VicePeds.asi`)** | In-game menu (**F3**) for ~1,400 game peds and custom characters, plus real-time **Jiggle Physics**, **Facial animation & lip-sync**, and live **ViceCel Core** material control. |
+| **VicePeds Importer** | Windows desktop app. Drop in a 3D character (`.fbx`, `.glb`, `.gltf`, `.vrm`, `.blend`, `.obj`, etc.), map humanoid/physics/facial bones, tune Alpha/SSS/Emissive/Cel materials, and install into GTA VI. |
 
 > **Story mode only.** VicePeds is for offline play with your own copy of the game. It contains no game files.
 
@@ -33,33 +32,36 @@ The mod works on its own if you only want the game's own characters.
 
 | | For | |
 | --- | --- | --- |
-| Windows 10 or 11, 64-bit | both | |
-| Your own copy of GTA VI for Xbox Series, version **1.0.2.1** | both | Other versions won't work |
-| [VODKA](https://github.com/skuza-oss/vodka) | both | What runs the game on your PC. Start the game with it once before adding mods |
-| [ViceHook](https://github.com/0x000NULL/vicehook/releases) 0.9.0 or newer | the mod | Loads mods like this one |
+| Windows 10 or 11, 64-bit | all | |
+| Your own copy of GTA VI for Xbox Series, version **1.0.2.1** | all | Other versions won't work |
+| [VODKA](https://github.com/skuza-oss/vodka) | all | What runs the game on your PC. Start the game with it once before adding mods |
+| [ViceHook](https://github.com/0x000NULL/vicehook/releases) **0.14.0 or newer** | the mods | Loads `ViceCel.asi` (D3D12 `presentRegister`), `VicePeds.asi`, and bone-pose hooks |
+| **ViceCel Core (`ViceCel.asi`)** | **required** | Included in `VicePeds-Mod-*.zip` and `ViceCel-Core-*.zip`; must be in `mods\` before launching |
 | [Python](https://www.python.org/downloads/) 3.10 or newer, with Pillow | the importer | Builds the game files |
 | About 7 GB of free space | the importer | Only for putting a character in Jason's or Lucia's place |
 | [Blender](https://www.blender.org/download/) (free) | optional | Only for `.blend` files |
 
-### 1. The mod
+### 1. The mod (and required ViceCel Core mod)
 
 1. **Close the game.**
 2. Install **ViceHook** by following [its own steps](https://github.com/0x000NULL/vicehook#install).
-3. Download **`VicePeds-Mod-….zip`** from the [latest release](https://github.com/FrosttysBots/VicePeds/releases/latest) and unzip it.
+3. Download **`VicePeds-Mod-….zip`** (and/or **`ViceCel-Core-….zip`**) and unzip it.
 4. Open VODKA's mods folder: paste this into File Explorer's address bar and press Enter.
    ```
    %LOCALAPPDATA%\VODKA\mods
    ```
-5. Copy **everything inside the zip's `mods` folder** into it. If Windows says `vicerpf_mods.dll` is there already, replace it:
+5. Copy **everything inside the zip's `mods` folder** into it, ensuring **`ViceCel.asi`** (and `ViceCel\cel_core.hlsl`) are present **before launching the game** (`CustomCharacters.dll` checks for `ViceCel.asi` pre-launch). If Windows says `vicerpf_mods.dll` is there already, replace it:
    VicePeds' copy does the same job for other mods too, and it also works when VODKA and the game are on the same drive.
 
 It should look like this:
 
 ```
 VODKA\mods\
-├── ViceHook.dll               from ViceHook
-├── VicePeds.asi               the menu
-├── CustomCharacters.dll       loads your characters when the game starts
+├── ViceHook.dll               from ViceHook (0.14.0+)
+├── ViceCel.asi                REQUIRED Cel Shading / Skin SSS / Emissive / Alpha Core mod
+├── ViceCel\cel_core.hlsl      editable HLSL SM 5.0 shader (optional; embedded fallback built in)
+├── VicePeds.asi               the menu, jiggle physics, facial animation, and ViceCel bridge
+├── CustomCharacters.dll       pre-launch ViceCel check + loads custom characters before game start
 ├── vicerpf_mods.dll           lets the game open changed files
 └── Custom Characters\         your .character files go here
     └── loader\

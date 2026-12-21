@@ -22,11 +22,42 @@ std::wstring commandLine() {
     return std::wstring(s.Buffer, s.Length / sizeof(wchar_t));
 }
 
+// Pre-launch dependency gate: VicePeds requires ViceCel.asi (Cel Shading Core mod) before launching GTA VI.
+void verifyCelShadingCoreInstalled(const std::wstring& mods) {
+    const std::wstring celPath = mods + L"\\ViceCel.asi";
+    const std::wstring marker = mods + L"\\Custom Characters\\loader\\missing_cel.txt";
+    if (GetFileAttributesW(celPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        DeleteFileW(marker.c_str());
+        return;
+    }
+    CreateDirectoryW((mods + L"\\Custom Characters").c_str(), nullptr);
+    CreateDirectoryW((mods + L"\\Custom Characters\\loader").c_str(), nullptr);
+    if (HANDLE f = CreateFileW(marker.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        f != INVALID_HANDLE_VALUE) {
+        static const char kMsg[] =
+            "REQUIRED: VicePeds requires ViceCel.asi (Cel Shading Core mod) in mods\\ before launching GTA VI.\r\n"
+            "Install ViceCel.asi and ViceCel\\cel_core.hlsl from ViceCel-Core / VicePeds-Mod into your VODKA mods folder.\r\n";
+        DWORD written = 0;
+        WriteFile(f, kMsg, static_cast<DWORD>(sizeof(kMsg) - 1), &written, nullptr);
+        CloseHandle(f);
+    }
+    wchar_t headless[8]{};
+    if (GetEnvironmentVariableW(L"VICEPEDS_HEADLESS", headless, 8) == 0) {
+        MessageBoxW(
+            nullptr,
+            L"VicePeds requires the Cel Shading Core mod (ViceCel.asi) before launching GTA VI.\n\n"
+            L"Copy ViceCel.asi (and ViceCel\\cel_core.hlsl) into your VODKA\\mods folder, then launch the game again.",
+            L"VicePeds — Cel Shading Core Mod Required",
+            MB_OK | MB_ICONWARNING | MB_TOPMOST);
+    }
+}
+
 void loadCharacters(HINSTANCE self) {
     wchar_t path[MAX_PATH];
     const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
     if (!n || n >= MAX_PATH) return;
     const std::wstring mods = std::wstring(path, n).substr(0, std::wstring(path, n).find_last_of(L"\\/"));
+    verifyCelShadingCoreInstalled(mods);
     const std::wstring dir = mods + L"\\Custom Characters\\loader", exe = dir + L"\\CustomCharacters.exe";
     if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return;
     std::wstring line = L"\"" + exe + L"\" load --mods \"" + mods + L"\"";

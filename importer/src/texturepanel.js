@@ -2,7 +2,7 @@
 // Pictures come from files the user gives or from the model's folder; "From .blend" is the other way (main.js).
 import * as THREE from "three";
 import { isNormalMap, isPicture, loadPicture, matchPictures, nearPictures, pictureRole } from "./materials.js";
-import { MATERIAL_PRESETS, PRESET_LIST, pbrRole, resolveMaterialPreset } from "./materialpresets.js";
+import { MATERIAL_PRESETS, PRESET_LIST, hexToRgb01, pbrRole, resolveMaterialPreset, rgb01ToHex } from "./materialpresets.js";
 import { fromBottom, hasPicture, isGlass } from "./textures.js";
 
 const $ = (id) => document.getElementById(id);
@@ -325,7 +325,8 @@ export function texturePanel(ctx) {
     if ("metalness" in m) m.metalness = next.metalness;
     if (m.emissive) {
       if (next.emissive > 0.01) {
-        if (m.emissive.r + m.emissive.g + m.emissive.b < 0.05) m.emissive.setRGB(1, 1, 1);
+        const ec = Array.isArray(next.emissiveColor) ? next.emissiveColor : [1, 1, 1];
+        m.emissive.setRGB(ec[0], ec[1], ec[2]);
         m.emissiveIntensity = next.emissive;
       } else {
         m.emissiveIntensity = 0;
@@ -338,12 +339,13 @@ export function texturePanel(ctx) {
     } else if (next.alphaMode === "BLEND") {
       m.alphaTest = 0;
       m.transparent = true;
-      m.opacity = Math.min(m.opacity ?? 0.45, 0.55);
+      m.opacity = Number.isFinite(next.opacity) ? next.opacity : 0.45;
     } else {
       m.alphaTest = 0;
       m.transparent = false;
       m.opacity = 1;
     }
+    m.userData = { ...(m.userData || {}), vpMaterial: next };
     m.needsUpdate = true;
     viewer.invalidateLooks?.();
   }
@@ -365,7 +367,7 @@ export function texturePanel(ctx) {
     const able = parts.filter((p) => p.uv).length;
     $("texCount").textContent = busy ? "Working…" : able ? `${able - bare} of ${able} done` : "";
     $("texUndo").disabled = busy || !past.length;
-    for (const id of ["texChoose", "texBlend", "texDone", "texClose", "texAutoMat", "texClassicMat"]) {
+    for (const id of ["texChoose", "texBlend", "texDone", "texClose", "texAutoMat", "texAnimeMat", "texClassicMat"]) {
       const el = $(id);
       if (el) el.disabled = busy;
     }
@@ -375,9 +377,15 @@ export function texturePanel(ctx) {
       row.dataset.part = p.id;
       const text = make("span", "text");
       const presetLabel = MATERIAL_PRESETS[p.resolved?.preset]?.label?.split(" / ")[0] || "Cloth";
+      const tags = [];
+      if (p.resolved?.celEnabled) tags.push("Cel");
+      if ((p.resolved?.subsurface || 0) > 0.05) tags.push("SSS");
+      if ((p.resolved?.emissive || 0) > 0.05) tags.push("Glow");
+      if (p.resolved?.alphaMode && p.resolved.alphaMode !== "OPAQUE") tags.push(p.resolved.alphaMode === "MASK" ? "Alpha" : "Blend");
       const picDesc = !p.uv ? "No UV" : p.bare ? "No picture" : hasPicture(p.material) ? p.material.map.name || "Has picture" : "Clear";
-      text.append(make("b", "", p.label), make("small", "", `${presetLabel} · ${picDesc}`));
-      row.title = `${p.label} (${presetLabel})`;
+      const badge = tags.length ? ` [${tags.join("+")}]` : "";
+      text.append(make("b", "", p.label), make("small", "", `${presetLabel}${badge} · ${picDesc}`));
+      row.title = `${p.label} (${presetLabel}${badge})`;
       row.append(swatch(p), text);
       row.onclick = () => {
         chosen = chosen === p.id ? null : p.id;
@@ -409,6 +417,11 @@ export function texturePanel(ctx) {
       presetSel.value = p.resolved?.preset || "cloth";
       presetSel.disabled = busy;
     }
+    const alphaSel = $("texAlphaMode");
+    if (alphaSel) alphaSel.value = p.resolved?.alphaMode || "OPAQUE", alphaSel.disabled = busy;
+    const celChk = $("texCel");
+    if (celChk) celChk.checked = !!p.resolved?.celEnabled, celChk.disabled = busy;
+
     const setSlider = (id, valId, v, fmt = (x) => Number(x).toFixed(2)) => {
       const s = $(id), lbl = $(valId);
       if (s) s.value = String(v), s.disabled = busy;
@@ -417,7 +430,16 @@ export function texturePanel(ctx) {
     setSlider("texRough", "texRoughVal", p.resolved?.roughness ?? 0.85);
     setSlider("texMetal", "texMetalVal", p.resolved?.metalness ?? 0.0);
     setSlider("texSpec", "texSpecVal", p.resolved?.specular ?? 0.20);
+    setSlider("texOpacity", "texOpacityVal", p.resolved?.opacity ?? 1.0);
+    setSlider("texSss", "texSssVal", p.resolved?.subsurface ?? 0.0);
     setSlider("texEmis", "texEmisVal", p.resolved?.emissive ?? 0.0);
+    setSlider("texCelBands", "texCelBandsVal", p.resolved?.celBands ?? 3, (x) => Number(x).toFixed(1));
+    setSlider("texCelRim", "texCelRimVal", p.resolved?.celRim ?? 0.45);
+    setSlider("texCelOutline", "texCelOutlineVal", p.resolved?.celOutline ?? 0.45);
+    const emisCol = $("texEmisCol");
+    if (emisCol) emisCol.value = rgb01ToHex(p.resolved?.emissiveColor), emisCol.disabled = busy;
+    const sssCol = $("texSssCol");
+    if (sssCol) sssCol.value = rgb01ToHex(p.resolved?.sssTint), sssCol.disabled = busy;
 
     const order = { colour: 0, "": 0, normal: 1, other: 2 }, seen = new Set();
     const tray = [...given].reverse().concat(around).filter((f) => !seen.has(f.name) && seen.add(f.name))
@@ -454,23 +476,45 @@ export function texturePanel(ctx) {
   $("texPreset")?.addEventListener("change", (e) => {
     if (chosen === null || busy) return;
     const base = MATERIAL_PRESETS[e.target.value] || MATERIAL_PRESETS.cloth;
-    updateMaterialOverride(parts[chosen], {
-      preset: base.id,
-      roughness: base.roughness,
-      metalness: base.metalness,
-      specular: base.specular,
-      emissive: base.emissive,
-      alphaMode: base.alphaMode,
-      alphaCutoff: base.alphaCutoff,
-      carrier: base.carrier,
-    });
+    updateMaterialOverride(parts[chosen], { ...base, preset: base.id });
   });
-  for (const [id, key] of [["texRough", "roughness"], ["texMetal", "metalness"], ["texSpec", "specular"], ["texEmis", "emissive"]]) {
+  $("texAlphaMode")?.addEventListener("change", (e) => {
+    if (chosen === null || busy) return;
+    const alphaMode = e.target.value;
+    const patch = { alphaMode };
+    if (alphaMode === "BLEND" && (parts[chosen].resolved?.opacity ?? 1) >= 0.99) patch.opacity = 0.55;
+    updateMaterialOverride(parts[chosen], patch);
+  });
+  $("texCel")?.addEventListener("change", (e) => {
+    if (chosen === null || busy) return;
+    updateMaterialOverride(parts[chosen], { celEnabled: !!e.target.checked });
+  });
+  for (const [id, key] of [
+    ["texRough", "roughness"],
+    ["texMetal", "metalness"],
+    ["texSpec", "specular"],
+    ["texOpacity", "opacity"],
+    ["texSss", "subsurface"],
+    ["texEmis", "emissive"],
+    ["texCelBands", "celBands"],
+    ["texCelRim", "celRim"],
+    ["texCelOutline", "celOutline"],
+  ]) {
     $(id)?.addEventListener("input", (e) => {
       if (chosen === null || busy) return;
       updateMaterialOverride(parts[chosen], { [key]: parseFloat(e.target.value) });
     });
   }
+  $("texEmisCol")?.addEventListener("input", (e) => {
+    if (chosen === null || busy) return;
+    const rgb = hexToRgb01(e.target.value);
+    if (rgb) updateMaterialOverride(parts[chosen], { emissiveColor: rgb });
+  });
+  $("texSssCol")?.addEventListener("input", (e) => {
+    if (chosen === null || busy) return;
+    const rgb = hexToRgb01(e.target.value);
+    if (rgb) updateMaterialOverride(parts[chosen], { sssTint: rgb });
+  });
   $("texAutoMat")?.addEventListener("click", () => {
     if (busy || !ctx.source()) return;
     ctx.resetMaterials?.("auto");
@@ -478,7 +522,16 @@ export function texturePanel(ctx) {
     for (const p of parts) applyPresetToMaterial(p, p.resolved);
     ctx.changed(true);
     show();
-    ctx.status("Auto-detected material presets for all parts.", false, true);
+    ctx.status("Auto-detected PBR, Skin SSS, Alpha & Cel presets for all parts.", false, true);
+  });
+  $("texAnimeMat")?.addEventListener("click", () => {
+    if (busy || !ctx.source()) return;
+    ctx.resetMaterials?.("anime");
+    findParts();
+    for (const p of parts) applyPresetToMaterial(p, p.resolved);
+    ctx.changed(true);
+    show();
+    ctx.status("Applied Anime Cel Shading + Skin SSS + Hair Alpha presets to all parts.", false, true);
   });
   $("texClassicMat")?.addEventListener("click", () => {
     if (busy || !ctx.source()) return;

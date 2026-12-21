@@ -15,6 +15,18 @@ if(NOT EXISTS "${VICEHOOK_SDK}/lib/ViceHook.lib")
   message(FATAL_ERROR "No ViceHook SDK at ${VICEHOOK_SDK}: git clone https://github.com/0x000NULL/vicehook external/vicehook")
 endif()
 
+# Standalone Core Mod: ViceCel.asi (Cel Shading / Toon-Anime, Skin SSS, Emissive Bloom, Alpha Edge Refinement).
+# Required by VicePeds.asi before launching GTA VI.
+add_library(ViceCel SHARED
+  celshading/src/main.cpp
+  celshading/src/cel_params.cpp
+  celshading/src/d3d12_pass.cpp)
+set_target_properties(ViceCel PROPERTIES SUFFIX ".asi")
+target_include_directories(ViceCel PRIVATE "${VICEHOOK_SDK}/inc" celshading/include celshading/src)
+target_link_libraries(ViceCel PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib" d3d12 dxgi)
+target_compile_definitions(ViceCel PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+target_compile_options(ViceCel PRIVATE /W4 /WX /utf-8)
+
 add_library(VicePeds SHARED
   plugin/src/main.cpp
   plugin/src/swap.cpp
@@ -36,9 +48,11 @@ add_library(VicePeds SHARED
   plugin/src/vh_ext.cpp
   plugin/src/jiggle.cpp
   plugin/src/facial.cpp
+  plugin/src/cel_bridge.cpp
+  celshading/src/cel_params.cpp
   plugin/src/art.rc)
 set_target_properties(VicePeds PROPERTIES SUFFIX ".asi")
-target_include_directories(VicePeds PRIVATE "${VICEHOOK_SDK}/inc")
+target_include_directories(VicePeds PRIVATE "${VICEHOOK_SDK}/inc" celshading/include celshading/src)
 # MinHook, for lead.cpp: the same release vicerpf_mods uses.
 include(FetchContent)
 FetchContent_Declare(minhook GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git GIT_TAG v1.3.3)
@@ -97,10 +111,18 @@ target_compile_definitions(facialtest PRIVATE VP_UNIT_TEST NOMINMAX)
 target_compile_options(facialtest PRIVATE /W4 /WX /utf-8)
 add_test(NAME facial COMMAND facialtest)
 
+# Checks ViceCel Core presets, INI roundtrip, Alpha/SSS/Emissive/Cel materials.json parser, ped projection, CB packer, and API gate.
+add_executable(celtest tests/celtest.cpp celshading/src/cel_params.cpp)
+target_include_directories(celtest PRIVATE celshading/include celshading/src)
+target_compile_definitions(celtest PRIVATE VP_UNIT_TEST NOMINMAX)
+target_compile_options(celtest PRIVATE /W4 /WX /utf-8)
+add_test(NAME celshading COMMAND celtest)
+
 # mods\CustomCharacters.dll: runs the loader of mods\Custom Characters before the game starts (tools/characters/loader;
-# the program it runs is built there with cargo build --release).
+# the program it runs is built there with cargo build --release), and verifies ViceCel.asi is installed before launch.
 add_library(CustomCharacters SHARED tools/characters/loader/CustomCharacters.cpp plugin/src/custom.cpp)
 target_include_directories(CustomCharacters PRIVATE plugin/src)
+target_link_libraries(CustomCharacters PRIVATE user32)
 target_compile_definitions(CustomCharacters PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(CustomCharacters PRIVATE /W4 /WX /utf-8)
 

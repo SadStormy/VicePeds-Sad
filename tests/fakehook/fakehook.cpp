@@ -34,7 +34,7 @@ std::string fields(const char* kind, std::initializer_list<float> v, uint32_t c,
 }
 std::vector<void*> fibers;
 void* mainFiber;
-KeyboardHandler keys;
+std::vector<KeyboardHandler> keyHandlers;
 uint64_t id, args[32], ret[16];
 int argc;
 
@@ -94,12 +94,24 @@ uint64_t* nativeCall() {
     case 0x7736AFC7CCE82124ull: give(0); break;                                                                     // IS_PED_DEAD_OR_DYING
     case 0x18AFB44582A4E077ull: give(0); break;                                                                     // IS_ENTITY_DEAD
     case 0x904A2993EA9F3327ull: break;                                                                              // SET_PED_EMISSIVE_SCALE
+    case 0xE2618458F20896D4ull: break;                                                                              // SET_ENTITY_ALPHA
+    case 0xB88626548BB4610Bull: break;                                                                              // RESET_ENTITY_ALPHA
+    case 0x3374F13934AF2850ull:                                                                                     // GET_SCREEN_COORD_FROM_WORLD_COORD
+        if (args[2]) *reinterpret_cast<float*>(args[2]) = 0.5f;
+        if (args[3]) *reinterpret_cast<float*>(args[3]) = 0.5f;
+        give(1);
+        break;
     default: break;
     }
     return ret;
 }
-void keyboardHandlerRegister(KeyboardHandler h) { keys = h; }
-void keyboardHandlerUnregister(KeyboardHandler) {}
+void keyboardHandlerRegister(KeyboardHandler h) { if (h) keyHandlers.push_back(h); }
+void keyboardHandlerUnregister(KeyboardHandler h) {
+    for (auto it = keyHandlers.begin(); it != keyHandlers.end();) {
+        if (*it == h) it = keyHandlers.erase(it);
+        else ++it;
+    }
+}
 void blockGameInput(uint32_t) {}
 void blockGameKey(int) {}
 int getHookFeature(const char* name) {
@@ -112,6 +124,9 @@ void pedBoneRotationClear(Ped, int) {}
 BOOL pedBoneTransformSet(Ped ped, int boneTag, float, float, float, float, float, float) { return ped.valid() && boneTag != 0 ? TRUE : FALSE; }
 void pedBoneTransformClear(Ped, int) {}
 BOOL nativeWatch(uint64_t, NativeWatcher) { return TRUE; }
+int presentRegister(VhPresentFn, void*) { return 1; }
+BOOL presentUnregister(int) { return TRUE; }
+BOOL presentSeen() { return TRUE; }
 void drawRect(float x, float y, float w, float h, uint32_t c) { strokes.push_back(fields("r", {x, y, w, h}, c, 0)); }
 void drawText(const char* t, float x, float y, float size, uint32_t c, int align) {
     drawn.push_back(t);
@@ -180,9 +195,9 @@ int run(int n) {
 }
 void screen(bool loading, bool faded) { loadingScreen = loading, fadedOut = faded; }
 void press(DWORD key) {
-    keys(key, 1, 0, FALSE, FALSE, FALSE, FALSE);
+    for (KeyboardHandler h : keyHandlers) h(key, 1, 0, FALSE, FALSE, FALSE, FALSE);
     frames(3);
-    keys(key, 1, 0, FALSE, FALSE, TRUE, TRUE);
+    for (KeyboardHandler h : keyHandlers) h(key, 1, 0, FALSE, FALSE, TRUE, TRUE);
     frames(12);
 }
 State now() {

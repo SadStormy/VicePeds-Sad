@@ -149,10 +149,34 @@ export async function loadFiles(files, host) {
       }
       if (Object.keys(vrmExpressions).length) root.userData._vrmExpressions = vrmExpressions;
 
-      if (roles.size || springs.size) root.traverse((node) => {
-        const nodeIdx = gltf.parser.associations.get(node)?.nodes;
+      // VRM 1.0 VRMC_materials_mtoon and VRM 0.x VRM/MToon shader detection for automatic anime Cel Shading presets.
+      const mtoonMats = new Map();
+      (json.materials || []).forEach((mDef, mi) => {
+        const m1 = mDef?.extensions?.VRMC_materials_mtoon;
+        if (m1) mtoonMats.set(mi, Array.isArray(m1.shadeColorFactor) ? m1.shadeColorFactor.slice(0, 3) : null);
+      });
+      (extensions?.VRM?.materialProperties || []).forEach((mp, mi) => {
+        if (typeof mp?.shader === "string" && /mtoon|toon/i.test(mp.shader) && !mtoonMats.has(mi)) {
+          const sc = mp?.vectorProperties?._ShadeColor;
+          mtoonMats.set(mi, Array.isArray(sc) ? sc.slice(0, 3) : null);
+        }
+      });
+
+      if (roles.size || springs.size || mtoonMats.size) root.traverse((node) => {
+        const assoc = gltf.parser.associations.get(node);
+        const nodeIdx = assoc?.nodes;
         if (roles.has(nodeIdx)) node.vrmHumanoidRole = roles.get(nodeIdx);
         if (springs.has(nodeIdx)) node.vrmSpringBone = springs.get(nodeIdx);
+        if (mtoonMats.size && node.isMesh && node.material) {
+          for (const mat of [].concat(node.material)) {
+            const mi = gltf.parser.associations.get(mat)?.materials;
+            if (mtoonMats.has(mi)) {
+              mat.userData = { ...(mat.userData || {}), vrmMToon: true };
+              const shade = mtoonMats.get(mi);
+              if (shade) mat.userData.vrmShadeColor = shade;
+            }
+          }
+        }
       });
     }
   } catch (e) {

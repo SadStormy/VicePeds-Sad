@@ -19,7 +19,7 @@ use vicerpf_core::hash::{joaat, name64};
 use vicerpf_core::rpf::Archive;
 use vicerpf_core::write::{self, Change};
 
-const VERSION: &str = "1.2.0";
+const VERSION: &str = "1.3.0";
 pub const LIKE: &str = "cs_lance_the_dancer"; // whose place in the lists a new person's is a copy of, and whose outfit
 pub const LIKE_WOMAN: &str = "cs_alicia"; // a woman's: one of the 906 on ambient_femalebody, Lucia's skeleton
 const LIKE_OUTFIT: u32 = 0x56E2_1FF9;
@@ -229,8 +229,79 @@ fn read_all(exe: &Exe, files: &[PathBuf], bad: &mut Vec<(String, String)>) -> Ve
 }
 fn bail_read() -> Result<Character> { bail!("it is damaged") }
 
+fn summarize_materials(obj: &serde_json::Map<String, Value>) -> Value {
+    // Support both pre-summarized objects (with hasCel/hasSss/presets) and raw per-material preset maps.
+    let raw_presets = obj.get("presets").and_then(Value::as_object).unwrap_or(obj);
+    let mut alpha_mode = obj.get("alphaMode").and_then(Value::as_str).unwrap_or("OPAQUE").to_string();
+    let mut min_opacity = obj.get("minOpacity").and_then(Value::as_f64).unwrap_or(1.0);
+    let mut alpha_cutoff = obj.get("alphaCutoff").and_then(Value::as_f64).unwrap_or(0.5);
+    let mut sss_strength = obj.get("sssStrength").and_then(Value::as_f64).unwrap_or(0.0);
+    let mut sss_radius = obj.get("sssRadius").and_then(Value::as_f64).unwrap_or(0.5);
+    let mut sss_tint = obj.get("sssTint").cloned().unwrap_or_else(|| json!([1.0, 0.36, 0.22]));
+    let mut emissive_scale = obj.get("emissiveScale").and_then(Value::as_f64).unwrap_or(0.0);
+    let mut emissive_color = obj.get("emissiveColor").cloned().unwrap_or_else(|| json!([1.0, 1.0, 1.0]));
+    let mut has_cel = obj.get("hasCel").and_then(Value::as_bool).unwrap_or(false);
+    let mut cel_bands = obj.get("celBands").and_then(Value::as_f64).unwrap_or(3.0);
+    let mut cel_smooth = obj.get("celSmoothness").and_then(Value::as_f64).unwrap_or(0.08);
+    let mut cel_rim = obj.get("celRim").and_then(Value::as_f64).unwrap_or(0.0);
+    let mut cel_outline = obj.get("celOutline").and_then(Value::as_f64).unwrap_or(0.0);
+    let mut cel_shadow = obj.get("celShadowTint").cloned().unwrap_or_else(|| json!([0.80, 0.76, 0.92]));
+
+    for v in raw_presets.values().filter_map(Value::as_object) {
+        if let Some(am) = v.get("alphaMode").and_then(Value::as_str) {
+            if am.eq_ignore_ascii_case("BLEND") {
+                alpha_mode = "BLEND".into();
+                min_opacity = min_opacity.min(v.get("opacity").and_then(Value::as_f64).unwrap_or(0.5));
+            } else if am.eq_ignore_ascii_case("MASK") && alpha_mode == "OPAQUE" {
+                alpha_mode = "MASK".into();
+                alpha_cutoff = v.get("alphaCutoff").and_then(Value::as_f64).unwrap_or(0.5);
+            }
+        }
+        let s = v.get("subsurface").and_then(Value::as_f64).unwrap_or(0.0);
+        if s > sss_strength {
+            sss_strength = s;
+            sss_radius = v.get("sssRadius").and_then(Value::as_f64).unwrap_or(0.5);
+            if let Some(t) = v.get("sssTint") { sss_tint = t.clone(); }
+        }
+        let e = v.get("emissive").and_then(Value::as_f64).unwrap_or(0.0);
+        if e > emissive_scale {
+            emissive_scale = e;
+            if let Some(c) = v.get("emissiveColor") { emissive_color = c.clone(); }
+        }
+        if v.get("celEnabled").and_then(Value::as_bool).unwrap_or(false) {
+            has_cel = true;
+            cel_bands = v.get("celBands").and_then(Value::as_f64).unwrap_or(cel_bands);
+            cel_smooth = v.get("celSmoothness").and_then(Value::as_f64).unwrap_or(cel_smooth);
+            cel_rim = cel_rim.max(v.get("celRim").and_then(Value::as_f64).unwrap_or(0.45));
+            cel_outline = cel_outline.max(v.get("celOutline").and_then(Value::as_f64).unwrap_or(0.45));
+            if let Some(sh) = v.get("celShadowTint") { cel_shadow = sh.clone(); }
+        }
+    }
+
+    json!({
+        "hasAlpha": alpha_mode != "OPAQUE",
+        "alphaMode": alpha_mode,
+        "minOpacity": min_opacity,
+        "alphaCutoff": alpha_cutoff,
+        "hasSss": sss_strength > 0.02,
+        "sssStrength": sss_strength,
+        "sssRadius": sss_radius,
+        "sssTint": sss_tint,
+        "hasEmissive": emissive_scale > 0.05,
+        "emissiveScale": emissive_scale,
+        "emissiveColor": emissive_color,
+        "hasCel": has_cel,
+        "celBands": cel_bands,
+        "celSmoothness": cel_smooth,
+        "celRim": cel_rim,
+        "celOutline": cel_outline,
+        "celShadowTint": cel_shadow,
+        "presets": Value::Object(raw_presets.clone()),
+    })
+}
+
 /// What the menu reads: a line per character (key, height, name, file), and one per file left out ("!", file, why).
-/// Also writes loader\physics.json, loader\facial.json, and loader\materials.json for VicePeds.asi runtime drivers.
+/// Also writes loader\physics.json, loader\facial.json, and loader\materials.json for VicePeds.asi & ViceCel.asi.
 fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &str) -> Result<()> {
     let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
     let mut s = String::new();
@@ -245,8 +316,7 @@ fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &
             face.insert(key.clone(), c.facial.clone());
         }
         if let Some(obj) = c.materials.as_object() {
-            let emissive_scale = obj.values().filter_map(|v| v.get("emissive").and_then(Value::as_f64)).fold(0.0f64, f64::max);
-            mats.insert(key, json!({ "hasEmissive": emissive_scale > 0.05, "emissiveScale": emissive_scale, "presets": c.materials }));
+            mats.insert(key, summarize_materials(obj));
         }
     }
     for (f, why) in bad { writeln!(s, "!\t{}\t{}", clean(f), clean(why))? }
@@ -383,6 +453,9 @@ fn run() -> Result<()> {
             std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, 0);
             let _lock = o.open(at.loader.join("lock")).context("another start of the game is still loading characters")?;
             let mut log = format!("CustomCharacters {VERSION}, game at {}\r\n", at.game.display());
+            if !at.mods.join("ViceCel.asi").is_file() {
+                let _ = writeln!(log, "WARNING: Required Cel Shading Core mod (ViceCel.asi) is missing from {}", at.mods.display());
+            }
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&at, &mut log))).unwrap_or_else(|_| bail!("it stopped without a reason"));
             if let Err(e) = &r {
                 let _ = writeln!(log, "stopped: {e:#}");
@@ -402,5 +475,28 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("{e:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summarize_materials_captures_alpha_sss_emissive_cel() {
+        let raw = json!({
+            "Skin": { "preset": "cel_skin", "subsurface": 0.65, "sssRadius": 0.55, "sssTint": [1.0, 0.36, 0.22], "celEnabled": true, "celBands": 3.0, "celRim": 0.55, "celOutline": 0.45 },
+            "Hair": { "preset": "cel_hair", "alphaMode": "MASK", "alphaCutoff": 0.45, "celEnabled": true, "celBands": 3.0 },
+            "Visor": { "preset": "emissive", "emissive": 2.4, "emissiveColor": [0.1, 0.9, 1.0] }
+        });
+        let s = summarize_materials(raw.as_object().unwrap());
+        assert_eq!(s["hasAlpha"], true);
+        assert_eq!(s["alphaMode"], "MASK");
+        assert_eq!(s["hasSss"], true);
+        assert!((s["sssStrength"].as_f64().unwrap() - 0.65).abs() < 1e-6);
+        assert_eq!(s["hasEmissive"], true);
+        assert!((s["emissiveScale"].as_f64().unwrap() - 2.4).abs() < 1e-6);
+        assert_eq!(s["hasCel"], true);
+        assert!((s["celRim"].as_f64().unwrap() - 0.55).abs() < 1e-6);
     }
 }

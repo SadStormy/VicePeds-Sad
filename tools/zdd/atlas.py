@@ -1,10 +1,11 @@
-"""Combine a character's textures into one colour image and one surface (normal) image, and move its texture
-coordinates to match, so that a part with a single colour image can show all of them.
+"""Combine a character's textures into colour (RGB or RGBA with alpha preservation), normal, PBR shine,
+optional emissive, and optional material_mask atlases, and move texture coordinates to match.
 
     python atlas.py <character.glb> <out folder>
 
-Writes colour.png, normal.png (2048 x 2048, the game's convention) and atlas.glb (the same model with the new
-coordinates, for build.py --textures). Needs Pillow, so run it without -I, and only on your own files.
+Writes colour.png, normal.png, shine.png (2048 x 2048), optional emissive.png & material_mask.png,
+atlas_meta.json (Alpha, Skin SSS, Emissive, and Cel Shading summary), and atlas.glb (for build.py --textures).
+Needs Pillow, so run it without -I, and only on your own files.
 
 The game's normal maps have green pointing down the image (DirectX); glTF's point up. Measured: for a map of real
 bumps dR/dy and dG/dx agree in the first and are opposite in the second; that test decides here for each map.
@@ -57,6 +58,28 @@ def opaque(im):
     out = Image.new("RGB", im.size, mean)
     out.paste(im.convert("RGB"), (0, 0), alpha)
     return out
+
+
+def preserve_alpha_bleed(im, alpha_factor=1.0, alpha_mode="MASK", cutoff=0.5):
+    """Keep real RGBA alpha for MASK/BLEND materials while dilating solid RGB into transparent pixels
+    so mipmaps and BC3 compression never create dark halos around hair/foliage cutouts."""
+    rgba = im.convert("RGBA")
+    alpha = rgba.getchannel("A")
+    if alpha_factor < 0.999:
+        alpha = alpha.point(lambda a: max(0, min(255, round(a * alpha_factor))))
+    if alpha_mode == "MASK":
+        # Keep smooth anti-aliased fringe around cutoff while clamping deep transparent pixels to 0.
+        lo = max(0, round((cutoff - 0.12) * 255))
+        hi = min(255, round((cutoff + 0.12) * 255))
+        span = max(1, hi - lo)
+        alpha = alpha.point(lambda a: 0 if a <= lo else (255 if a >= hi else round((a - lo) * 255 / span)))
+    solid = alpha.point(lambda a: 255 if a > 128 else 0)
+    n = solid.histogram()[255] or 1
+    mean = tuple(sum(i * c for i, c in enumerate(rgba.getchannel(k).histogram(solid))) // n for k in range(3))
+    rgb = Image.new("RGB", rgba.size, mean)
+    rgb.paste(rgba.convert("RGB"), (0, 0), alpha)
+    r, g, b = rgb.split()
+    return Image.merge("RGBA", (r, g, b, alpha))
 
 
 REGIONS = {"full": [(0, 0, SIZE)],  # Jason and Lucia share the two images when both are in: top for him, bottom for her
@@ -186,15 +209,28 @@ def main():
     # every mesh that is kept, grouped by the look and material preset it has
     tiles, meshes, seen = {}, [], set()
     carriers_used = set()
+    has_alpha = False
+    alpha_mode_overall = "OPAQUE"
+    min_opacity = 1.0
+    alpha_cutoff_overall = 0.5
+    max_sss = 0.0
+    sss_radius_overall = 0.5
+    sss_tint_overall = [1.0, 0.36, 0.22]
     max_emissive = 0.0
+    emissive_color_overall = [1.0, 1.0, 1.0]
+    has_cel = False
+    cel_bands_overall = 3.0
+    cel_smooth_overall = 0.08
+    cel_rim_overall = 0.0
+    cel_outline_overall = 0.0
+    cel_shadow_overall = [0.80, 0.76, 0.92]
+
     for node in doc["nodes"]:
         if "mesh" not in node or any(s in node.get("name", "").lower() for s in skip):
             continue
         for prim in doc["meshes"][node["mesh"]]["primitives"]:
             if prim.get("mode", 4) != 4 or "POSITION" not in prim["attributes"]:
                 continue
-            # every corner of every triangle becomes a vertex of its own, in numbers no other mesh uses (build.py joins
-            # equal ones again): corners that share a vertex may land in different repeats of the texture
             if id(prim) not in seen:
                 seen.add(id(prim))
                 order = [int(x) for x in numbers(prim["indices"])] if "indices" in prim else None
@@ -208,22 +244,68 @@ def main():
                 continue  # a mesh used twice: done
             mat = doc["materials"][prim["material"]] if "material" in prim else {}
             mat_name = mat.get("name") or node.get("name") or ""
-            preset = mat_presets.get(mat_name) or mat_presets.get(node.get("name", "")) or {}
+            preset = (
+                mat_presets.get(mat_name)
+                or mat_presets.get(node.get("name", ""))
+                or (mat.get("extras") or {}).get("vpMaterial")
+                or {}
+            )
             pbr = mat.get("pbrMetallicRoughness", {})
             colour, normal = pbr.get("baseColorTexture"), mat.get("normalTexture")
             mr_tex = pbr.get("metallicRoughnessTexture")
             em_tex = mat.get("emissiveTexture")
-            factor = tuple(pbr.get("baseColorFactor", (1, 1, 1, 1))[:3])
+            bc = pbr.get("baseColorFactor", (1, 1, 1, 1))
+            factor = tuple(bc[:3])
+            opacity = float(preset.get("opacity", bc[3] if len(bc) > 3 else 1.0))
+            alpha_mode = str(preset.get("alphaMode") or mat.get("alphaMode") or "OPAQUE").upper()
+            if alpha_mode not in ("OPAQUE", "MASK", "BLEND"):
+                alpha_mode = "OPAQUE"
+            alpha_cutoff = float(preset.get("alphaCutoff", mat.get("alphaCutoff", 0.5)))
+
             rough = float(preset.get("roughness", pbr.get("roughnessFactor", 0.85)))
             metal = float(preset.get("metalness", pbr.get("metallicFactor", 0.0)))
             spec = float(preset.get("specular", 0.25))
             emissive = float(preset.get("emissive", 0.0))
+            em_col = list(preset.get("emissiveColor") or mat.get("emissiveFactor") or [1.0, 1.0, 1.0])[:3]
             if emissive <= 0 and (em_tex or any(v > 0.1 for v in mat.get("emissiveFactor", (0, 0, 0)))):
                 emissive = 1.0
+            sss = float(preset.get("subsurface", 0.0))
+            sss_radius = float(preset.get("sssRadius", 0.5))
+            sss_tint = list(preset.get("sssTint") or [1.0, 0.36, 0.22])[:3]
+            cel_on = bool(preset.get("celEnabled", False))
+            cel_bands = float(preset.get("celBands", 3.0))
+            cel_smooth = float(preset.get("celSmoothness", 0.08))
+            cel_rim = float(preset.get("celRim", 0.45))
+            cel_outline = float(preset.get("celOutline", 0.45))
+            cel_shadow = list(preset.get("celShadowTint") or [0.80, 0.76, 0.92])[:3]
+
             preset_id = preset.get("preset", "cloth")
             carrier = preset.get("carrier", "opaque_pbr")
             carriers_used.add(carrier)
-            max_emissive = max(max_emissive, emissive)
+
+            if alpha_mode == "BLEND":
+                has_alpha = True
+                alpha_mode_overall = "BLEND"
+                min_opacity = min(min_opacity, opacity)
+            elif alpha_mode == "MASK":
+                has_alpha = True
+                if alpha_mode_overall == "OPAQUE":
+                    alpha_mode_overall = "MASK"
+                    alpha_cutoff_overall = alpha_cutoff
+            if sss > max_sss:
+                max_sss = sss
+                sss_radius_overall = sss_radius
+                sss_tint_overall = [round(float(x), 3) for x in sss_tint]
+            if emissive > max_emissive:
+                max_emissive = emissive
+                emissive_color_overall = [round(float(x), 3) for x in em_col]
+            if cel_on:
+                has_cel = True
+                cel_bands_overall = cel_bands
+                cel_smooth_overall = cel_smooth
+                cel_rim_overall = max(cel_rim_overall, cel_rim)
+                cel_outline_overall = max(cel_outline_overall, cel_outline)
+                cel_shadow_overall = [round(float(x), 3) for x in cel_shadow]
 
             key = (
                 doc["textures"][colour["index"]]["source"] if colour else None,
@@ -235,6 +317,10 @@ def main():
                 round(metal, 2),
                 round(spec, 2),
                 round(emissive, 2),
+                round(sss, 2),
+                cel_on,
+                alpha_mode,
+                round(opacity, 2),
                 preset_id,
             )
             p = numbers(prim["attributes"]["POSITION"])
@@ -249,12 +335,24 @@ def main():
                 "normal": image(normal),
                 "mr": image(mr_tex),
                 "emissive_im": image(em_tex),
-                "emissive_factor": tuple(mat.get("emissiveFactor", (1, 1, 1))[:3]),
+                "emissive_color": em_col,
                 "factor": factor,
                 "rough": rough,
                 "metal": metal,
                 "spec": spec,
                 "emissive": emissive,
+                "subsurface": sss,
+                "sss_radius": sss_radius,
+                "sss_tint": sss_tint,
+                "cel_enabled": cel_on,
+                "cel_bands": cel_bands,
+                "cel_smooth": cel_smooth,
+                "cel_rim": cel_rim,
+                "cel_outline": cel_outline,
+                "cel_shadow": cel_shadow,
+                "alpha_mode": alpha_mode,
+                "alpha_cutoff": alpha_cutoff,
+                "opacity": opacity,
                 "preset": preset_id,
                 "carrier": carrier,
                 "worth": 0.0,
@@ -293,14 +391,25 @@ def main():
                 sizes[key], corners, grown = 2 * sizes[key], at, True
                 break
 
-    colour_out = Image.new("RGB", (SIZE, SIZE), (128, 128, 128))
+    colour_out = Image.new("RGBA", (SIZE, SIZE), (128, 128, 128, 255)) if has_alpha else Image.new("RGB", (SIZE, SIZE), (128, 128, 128))
     normal_out = Image.new("RGB", (SIZE, SIZE), (128, 128, 255))
     shine_out = Image.new("RGB", (SIZE, SIZE), (38, 0, 51))  # matte cloth default
+    has_emissive_atlas = max_emissive > 0.01
+    has_material_mask = has_alpha or max_sss > 0.01 or max_emissive > 0.01 or has_cel
+    emissive_out = Image.new("RGB", (SIZE, SIZE), (0, 0, 0)) if has_emissive_atlas else None
+    mask_out = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 255)) if has_material_mask else None
 
     def put(out, im, key):
         (x, y), size, inner = corners[key], sizes[key], sizes[key] - 2 * PAD
-        im = im.resize((inner, inner), Image.Resampling.LANCZOS)
-        tile = Image.new("RGB", (size, size))
+        if im.mode != out.mode:
+            im = im.convert(out.mode)
+        if out.mode == "RGBA":
+            rgb_r = im.convert("RGB").resize((inner, inner), Image.Resampling.LANCZOS)
+            a_r = im.getchannel("A").resize((inner, inner), Image.Resampling.LANCZOS)
+            im = Image.merge("RGBA", (*rgb_r.split(), a_r))
+        else:
+            im = im.resize((inner, inner), Image.Resampling.LANCZOS)
+        tile = Image.new(out.mode, (size, size))
         for dx, w, sx in ((0, PAD, 0), (PAD, inner, None), (PAD + inner, PAD, inner - 1)):
             for dy, h, sy in ((0, PAD, 0), (PAD, inner, None), (PAD + inner, PAD, inner - 1)):
                 box = (0 if sx is None else sx, 0 if sy is None else sy, inner if sx is None else sx + 1, inner if sy is None else sy + 1)
@@ -310,18 +419,47 @@ def main():
     tile_report = []
     for key, t in tiles.items():
         f = t["factor"]
-        im = opaque(t["colour"]) if t["colour"] else Image.new("RGB", (64, 64), (255, 255, 255))
-        if f != (1, 1, 1):  # the factor is linear light, the image isn't
-            im = Image.merge("RGB", [c.point(lambda v, m=m: round(v * m ** (1 / 2.2))) for c, m in zip(im.split(), f)])
+        if t["alpha_mode"] in ("MASK", "BLEND"):
+            base_im = t["colour"] if t["colour"] else Image.new("RGBA", (64, 64), (255, 255, 255, round(t["opacity"] * 255)))
+            im = preserve_alpha_bleed(base_im, alpha_factor=t["opacity"], alpha_mode=t["alpha_mode"], cutoff=t["alpha_cutoff"])
+            if f != (1, 1, 1):
+                r, g, b, al = im.split()
+                r = r.point(lambda v, m=f[0]: round(v * m ** (1 / 2.2)))
+                g = g.point(lambda v, m=f[1]: round(v * m ** (1 / 2.2)))
+                b = b.point(lambda v, m=f[2]: round(v * m ** (1 / 2.2)))
+                im = Image.merge("RGBA", (r, g, b, al))
+        else:
+            im = opaque(t["colour"]) if t["colour"] else Image.new("RGB", (64, 64), (255, 255, 255))
+            if f != (1, 1, 1):
+                im = Image.merge("RGB", [c.point(lambda v, m=m: round(v * m ** (1 / 2.2))) for c, m in zip(im.split(), f)])
+
         if t["emissive"] > 0:
-            # Lift emissive tiles toward self-lit colour so they pop even under dark lighting.
-            em = t["emissive_im"].convert("RGB").resize(im.size, Image.Resampling.LANCZOS) if t["emissive_im"] else im
+            em_src = t["emissive_im"].convert("RGB").resize(im.size, Image.Resampling.LANCZOS) if t["emissive_im"] else im.convert("RGB")
+            ec = t["emissive_color"]
+            if ec != [1.0, 1.0, 1.0]:
+                em_src = Image.merge("RGB", [c.point(lambda v, m=m: max(0, min(255, round(v * m)))) for c, m in zip(em_src.split(), ec)])
             boost = min(1.0, t["emissive"] * 0.45)
-            im = Image.blend(im, em, boost)
+            blended_rgb = Image.blend(im.convert("RGB"), em_src, boost)
+            if im.mode == "RGBA":
+                im = Image.merge("RGBA", (*blended_rgb.split(), im.getchannel("A")))
+            else:
+                im = blended_rgb
+            if emissive_out is not None:
+                scale = min(1.0, t["emissive"] / 2.0)
+                em_tile = Image.merge("RGB", [c.point(lambda v, s=scale: max(0, min(255, round(v * s)))) for c in em_src.split()])
+                put(emissive_out, em_tile, key)
         put(colour_out, im, key)
 
         shine_tile = pack_shine_tile(t["rough"], t["metal"], t["spec"], t["mr"], profile=a.shine_profile)
         put(shine_out, shine_tile, key)
+
+        if mask_out is not None:
+            # RGBA material_mask: R=SSS strength, G=Emissive strength, B=Cel shading active/band cue, A=Alpha mode cue.
+            r_px = max(0, min(255, round(t["subsurface"] * 255)))
+            g_px = max(0, min(255, round(min(1.0, t["emissive"] / 2.5) * 255)))
+            b_px = max(0, min(255, round((t["cel_bands"] / 6.0) * 255))) if t["cel_enabled"] else 0
+            a_px = 255 if t["alpha_mode"] == "OPAQUE" else (128 if t["alpha_mode"] == "MASK" else max(1, min(254, round(t["opacity"] * 255))))
+            put(mask_out, Image.new("RGBA", (64, 64), (r_px, g_px, b_px, a_px)), key)
 
         kind = "flat"
         if t["normal"]:
@@ -339,10 +477,15 @@ def main():
             "name": t["name"],
             "preset": t["preset"],
             "carrier": t["carrier"],
+            "alphaMode": t["alpha_mode"],
+            "opacity": round(t["opacity"], 3),
             "roughness": round(t["rough"], 3),
             "metalness": round(t["metal"], 3),
             "specular": round(t["spec"], 3),
+            "subsurface": round(t["subsurface"], 3),
             "emissive": round(t["emissive"], 3),
+            "celEnabled": t["cel_enabled"],
+            "celBands": round(t["cel_bands"], 2),
             "size": sizes[key],
             "at": list(corners[key]),
         })
@@ -366,12 +509,39 @@ def main():
     colour_out.save(os.path.join(a.out, "colour.png"))
     normal_out.save(os.path.join(a.out, "normal.png"))
     shine_out.save(os.path.join(a.out, "shine.png"))
+    if emissive_out is not None:
+        emissive_out.save(os.path.join(a.out, "emissive.png"))
+    if mask_out is not None:
+        mask_out.save(os.path.join(a.out, "material_mask.png"))
+
+    summary = {
+        "hasAlpha": has_alpha,
+        "alphaMode": alpha_mode_overall,
+        "minOpacity": round(min_opacity, 3),
+        "alphaCutoff": round(alpha_cutoff_overall, 3),
+        "hasSss": max_sss > 0.02,
+        "sssStrength": round(max_sss, 3),
+        "sssRadius": round(sss_radius_overall, 3),
+        "sssTint": sss_tint_overall,
+        "hasEmissive": max_emissive > 0.05,
+        "emissiveScale": round(max_emissive, 3),
+        "emissiveColor": emissive_color_overall,
+        "hasCel": has_cel,
+        "celBands": round(cel_bands_overall, 2),
+        "celSmoothness": round(cel_smooth_overall, 3),
+        "celRim": round(cel_rim_overall, 3),
+        "celOutline": round(cel_outline_overall, 3),
+        "celShadowTint": cel_shadow_overall,
+        "hasEmissiveMap": has_emissive_atlas,
+        "hasMaterialMask": has_material_mask,
+    }
     with open(os.path.join(a.out, "atlas_meta.json"), "w", encoding="utf-8") as mf:
         json.dump({
             "shine_profile": a.shine_profile,
             "region": a.region,
             "max_emissive": round(max_emissive, 3),
             "carriers": sorted(carriers_used),
+            "summary": summary,
             "tiles": tile_report,
         }, mf, indent=2)
     binary.extend(bytes(-len(binary) % 4))
@@ -381,7 +551,14 @@ def main():
     with open(os.path.join(a.out, "atlas.glb"), "wb") as f:
         f.write(struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(binary)))
         f.write(struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
-    print(f"{len(tiles)} textures combined in {a.out} (colour + normal + shine)", file=sys.stderr)
+    extras = []
+    if has_alpha:
+        extras.append("RGBA alpha")
+    if has_emissive_atlas:
+        extras.append("emissive")
+    if has_material_mask:
+        extras.append("material_mask")
+    print(f"{len(tiles)} textures combined in {a.out} (colour + normal + shine{''.join(' + ' + e for e in extras)})", file=sys.stderr)
 
 
 if __name__ == "__main__":
