@@ -82,6 +82,18 @@ uint64_t* nativeCall() {
     case 0x91692E90E3664484ull: if (args[0] == player) speedNow = arg<Vector3>(2).y; break;           // SET_ENTITY_VELOCITY
     case 0xE3C5BF3D6B74C6CBull: cameraTo = arg<Vector3>(1); break;                                                  // POINT_CAM_AT_COORD
     case 0x13D4BE90ACAD1FDAull: give(cameraAt); break;                                                              // GET_FINAL_RENDERED_CAM_COORD
+    case 0xCB97E35A7D305AF1ull: if (b) give(Vector3{b->at.x, b->at.y, b->at.z + 0.5f}); break;                      // GET_WORLD_POSITION_OF_ENTITY_BONE
+    case 0xBF1794B1E83F8039ull: if (b) give(Vector3{b->at.x, b->at.y, b->at.z + 0.5f}); break;                      // GET_PED_BONE_COORDS
+    case 0xB89167A5DF0730DBull: give(Vector3{0, runs ? speedNow : 0, 0}); break;                                    // GET_ENTITY_VELOCITY
+    case 0x5ACC207E04945AEFull: give(runs ? speedNow : 0.f); break;                                                 // GET_ENTITY_SPEED
+    case 0x66F840526F8D374Bull: give(0); break;                                                                     // IS_AMBIENT_SPEECH_PLAYING
+    case 0x338F7B0B33655E72ull: give(0); break;                                                                     // IS_SCRIPTED_SPEECH_PLAYING
+    case 0x7D0DA88AD501AD08ull: give(0); break;                                                                     // IS_PED_RUNNING_MOBILE_PHONE_TASK
+    case 0x32F80E5ECB9E97D7ull: give(0); break;                                                                     // IS_PED_SHOOTING
+    case 0xA7E3A4AAB81B1688ull: give(0); break;                                                                     // IS_PED_RAGDOLL
+    case 0x7736AFC7CCE82124ull: give(0); break;                                                                     // IS_PED_DEAD_OR_DYING
+    case 0x18AFB44582A4E077ull: give(0); break;                                                                     // IS_ENTITY_DEAD
+    case 0x904A2993EA9F3327ull: break;                                                                              // SET_PED_EMISSIVE_SCALE
     default: break;
     }
     return ret;
@@ -90,6 +102,16 @@ void keyboardHandlerRegister(KeyboardHandler h) { keys = h; }
 void keyboardHandlerUnregister(KeyboardHandler) {}
 void blockGameInput(uint32_t) {}
 void blockGameKey(int) {}
+int getHookFeature(const char* name) {
+    if (!name) return 0;
+    if (!strncmp(name, "pedBone", 7)) return 1;
+    return 0;
+}
+BOOL pedBoneRotationSet(Ped ped, int boneTag, float, float, float) { return ped.valid() && boneTag != 0 ? TRUE : FALSE; }
+void pedBoneRotationClear(Ped, int) {}
+BOOL pedBoneTransformSet(Ped ped, int boneTag, float, float, float, float, float, float) { return ped.valid() && boneTag != 0 ? TRUE : FALSE; }
+void pedBoneTransformClear(Ped, int) {}
+BOOL nativeWatch(uint64_t, NativeWatcher) { return TRUE; }
 void drawRect(float x, float y, float w, float h, uint32_t c) { strokes.push_back(fields("r", {x, y, w, h}, c, 0)); }
 void drawText(const char* t, float x, float y, float size, uint32_t c, int align) {
     drawn.push_back(t);

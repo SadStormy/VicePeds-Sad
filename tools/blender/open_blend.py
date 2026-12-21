@@ -33,8 +33,8 @@ def main():
         o.select_set(False)
     for o in [*parts, *rigs]:
         o.select_set(True)
-    want = dict(filepath=out, export_format="GLB", use_selection=True, export_apply=True, export_animations=False, export_morph=False,
-                export_cameras=False, export_lights=False, export_yup=True, export_rest_position_armature=True)
+    want = dict(filepath=out, export_format="GLB", use_selection=True, export_apply=True, export_animations=False, export_morph=True,
+                export_morph_normal=True, export_cameras=False, export_lights=False, export_yup=True, export_rest_position_armature=True)
     known = bpy.ops.export_scene.gltf.get_rna_type().properties.keys()  # older Blenders lack some
     bpy.ops.export_scene.gltf(**{k: v for k, v in want.items() if k in known})
 

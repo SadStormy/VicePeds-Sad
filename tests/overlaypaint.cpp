@@ -11,6 +11,24 @@ const std::wstring& vhDir() {
     static std::wstring d = L".";
     return d;
 }
+std::atomic<bool> g_perfLog{false};
+double perfMs() { return static_cast<double>(GetTickCount64()); }
+bool frameInFrameNow() { return false; }
+void framePicture(const uint32_t*, int, int, RECT, int, int) {}
+void phonePictureSet(const uint32_t*, int, int) {}
+VH_API int gameAtlas(int*, int*, int*, float*) { return -1; }
+VH_API BOOL gameAtlasFont(int, char*, int, float*, float*) { return FALSE; }
+VH_API int gameAtlasSdf(const char*, int*, int*, int*, float*, float*) { return -1; }
+VH_API BOOL gameAtlasSdfGlyph(const char*, const char*, uint32_t, VhAtlasPlace*) { return FALSE; }
+namespace ttpf {
+bool open(const std::wstring&, std::string*) { return false; }
+bool isOpen() { return false; }
+uint64_t name64(const std::string&) { return 0; }
+bool has(uint64_t) { return false; }
+bool size(uint64_t, int*, int*) { return false; }
+bool decode(uint64_t, Picture*, int, std::string*) { return false; }
+bool inflateRaw(const uint8_t*, size_t, uint8_t*, size_t, std::string*) { return false; }
+}  // namespace ttpf
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 5) return 2;

@@ -101,19 +101,58 @@ def plain_material(data, virt):
 MOST_BONES = 210  # in any of the game's own character parts
 
 
-def fewer_bones(ch, skeleton, most=MOST_BONES):
+def read_protected_bones(glb_path):
+    """Read GTA VI physics and facial bone names from a fitted GLB's characterswap metadata."""
+    if not glb_path or not os.path.isfile(glb_path):
+        return set()
+    try:
+        with open(glb_path, "rb") as f:
+            head = f.read(20)
+            if head[:4] != b"glTF":
+                return set()
+            doc = json.loads(f.read(struct.unpack_from("<I", head, 12)[0]))
+    except (OSError, ValueError, struct.error):
+        return set()
+    cs = {}
+    for node in doc.get("nodes", []) + doc.get("scenes", []):
+        if (node.get("extras") or {}).get("characterswap"):
+            cs = node["extras"]["characterswap"]
+            break
+    keep = set()
+    for entry in cs.get("physics") or []:
+        if isinstance(entry, dict) and entry.get("bone"):
+            keep.add(entry["bone"])
+    facial = cs.get("facial") or {}
+    if isinstance(facial, dict):
+        for b in facial.get("bones") or []:
+            if isinstance(b, str) and b:
+                keep.add(b)
+        for k in ("jaw", "eyeL", "eyeR", "lidL", "lidR", "browL", "browR", "lipCornerL", "lipCornerR"):
+            if isinstance(facial.get(k), str) and facial[k]:
+                keep.add(facial[k])
+    return keep
+
+
+def fewer_bones(ch, skeleton, most=MOST_BONES, keep=None):
     """bone -> the bone that takes its weights, for a character that uses more than MOST bones (one exported from the
-    game: face and cloth helpers). The bone that moves the least of it goes into the one it hangs from, until it fits."""
+    game: face and cloth helpers). The bone that moves the least of it goes into the one it hangs from, until it fits.
+    Bones listed in KEEP (physics & facial rig bones) are protected from pruning unless no unprotected bones remain."""
     with open(skeleton, encoding="utf-8") as f:
         bones = json.load(f)["bones"]
     above = {b["n"]: bones[b["p"]]["n"] if b["p"] >= 0 else None for b in bones}
+    protected = set(keep or ())
     load = dict.fromkeys(ch.bones, 0.0)
     for inf in ch.influences:
         for b, w in inf:
             load[b] += w
     into = {}
     while len(load) > most:
-        bone = min((b for b in load if above.get(b)), key=lambda b: (load[b], b))
+        candidates = [b for b in load if above.get(b) and b not in protected]
+        if not candidates:
+            candidates = [b for b in load if above.get(b)]
+        if not candidates:
+            break
+        bone = min(candidates, key=lambda b: (load[b], b))
         into[bone] = above[bone]
         load[above[bone]] = load.get(above[bone], 0.0) + load.pop(bone)
     for b in into:
@@ -207,6 +246,7 @@ def main():
     ap.add_argument("--only", help="only meshes whose node name holds this text")
     ap.add_argument("--skip", default="eyelash,teeth,tongue", help="leave out meshes whose node name holds one of these, "
                     "comma separated (default: %(default)s)")
+    ap.add_argument("--keep-mouth", action="store_true", help="keep teeth, tongue, and eyelash meshes (for open-mouth lip-sync & facial animation)")
     ap.add_argument("--triangles", type=int, nargs=3, metavar=("HI", "BASE", "LO"), default=(24000, 14000, 5000),
                     help="the most triangles close up, at middle distance and far away (default: 24000 14000 5000); "
                     "a lighter model is left as it is")
@@ -254,6 +294,7 @@ def main():
     v = Vicerpf(a.vicerpf, a.game)
     bones_file = os.path.join(ROOT, "importer", "data", t["skeleton"])
     rest = writer.game_rest(bones_file)
+    protected_bones = read_protected_bones(a.glb) if a.glb else set()
     if a.own_skeleton:
         if a.into != "jeans" or not a.glb:
             ap.error("--own-skeleton needs a character and --into jeans")
@@ -266,11 +307,16 @@ def main():
         e = next(json.loads(x) for x in v.run("--json", "ls", skeleton.FRAGMENTS).decode().splitlines() if f'"{spare}"' in x)
         fragment_data, fragment_virt = v.run("cat", fragment), e["virtual"]
         lent = skeleton.missing(bones, skeleton.tables(fragment_data, fragment_virt)[4])
+        dropped_special = sorted(b for b in protected_bones if b in lent)
+        if dropped_special:
+            print(f"  note: {len(dropped_special)} physics/facial bones absent from {spare}.zft remapped to ancestors: {', '.join(dropped_special[:8])}")
     if a.test_shapes:
         ch = test_shapes(rest, marker=bool(a.eye_probe), streamed=a.streamed_eye_probe, paired=a.paired_eye_probe,
                          combined=bool(a.combined_eye_probe), catalogue=a.catalogue_eye_probe or a.catalogue_control)
     elif a.glb:
         skip = tuple(x.strip() for x in a.skip.split(",") if x.strip())
+        if a.keep_mouth:
+            skip = tuple(x for x in skip if x.lower() not in ("teeth", "tongue", "eyelash"))
         ch = reduce.weld(writer.load_character(a.glb, rest, a.keep_shape, a.only, skip, whole=False), writer.Character)
     else:
         ap.error("give a .glb or --test-shapes")
@@ -278,7 +324,7 @@ def main():
     print(f"{what}: {len(ch.positions):,} vertices, {len(ch.triangles):,} triangles, {len(ch.bones)} bones")
     if a.own_skeleton:
         move_weights(ch, lent)
-    into = fewer_bones(ch, os.path.join(ROOT, "importer", "data", t["skeleton"]))
+    into = fewer_bones(ch, os.path.join(ROOT, "importer", "data", t["skeleton"]), keep=protected_bones)
     if into:
         move_weights(ch, into)
         print(f"  {len(into)} bones that move little were joined with the ones above them: {len(ch.bones)} left")

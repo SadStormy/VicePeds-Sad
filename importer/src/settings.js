@@ -7,7 +7,7 @@ const remember = (key, on) => localStorage.setItem(key, on ? "1" : "0");
 
 const VIEW = ["cs-bones", "cs-skeleton", "cs-neon", "cs-look", "cs-follow"]; // the view buttons, as they were left
 const OPTIONS = ["cs-keep-view", "cs-scenery", "cs-fast", "cs-target", "cs-height", "cs-mirror", "cs-stay"];
-const isModel = (key) => /^cs-(map|rig):/.test(key); // a model's bone mapping, placed joints or rig
+const isModel = (key) => /^cs-(map|rig|phys|mat|face):/.test(key); // a model's bone mapping, placed joints, rig, physics, materials or facial map
 
 if (!remembered("cs-keep-view", true)) for (const key of VIEW) localStorage.removeItem(key);
 

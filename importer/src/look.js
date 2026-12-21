@@ -2,6 +2,7 @@
 // (normal) image, and the game draws the result solid on one cloth material. Metal, glass, glow, gloss and see-through
 // settings of the file don't get there, so showing them makes a model look faded or hollow when it won't be.
 import * as THREE from "three";
+import { resolveMaterialPreset } from "./materialpresets.js";
 
 const SKIP = /eyelash|teeth|tongue/i; // meshes the installer leaves out (atlas.py and build.py: SKIP)
 const images = new WeakMap(); // image -> what studyImage found
@@ -72,26 +73,38 @@ export function studyImage(texture) {
   return out;
 }
 
-// The material that shows M as the game will.
-export function gameMaterial(m, meshName) {
+// The material that shows M as the game will, honoring its Material Preset (or auto-classified preset).
+export function gameMaterial(m, meshName, presetOverride) {
   const way = m.normalMap ? greenPointsDown(m.normalMap) : 0;
   const bumpy = Math.abs(way) >= 0.08;
+  const p = resolveMaterialPreset(m, presetOverride || m.userData?.vpMaterial, [meshName || ""]);
+  const isMask = p.alphaMode === "MASK";
+  const isBlend = p.alphaMode === "BLEND";
   const s = new THREE.MeshStandardMaterial({
     name: m.name,
     color: m.color ? m.color.clone() : new THREE.Color(1, 1, 1),
     map: m.map || null,
     normalMap: bumpy ? m.normalMap : null,
-    side: m.side ?? THREE.FrontSide,
-    roughness: 0.8,
-    metalness: 0,
+    roughnessMap: m.roughnessMap || null,
+    metalnessMap: m.metalnessMap || null,
+    emissiveMap: p.emissive > 0 ? (m.emissiveMap || m.map || null) : null,
+    emissive: p.emissive > 0 ? (m.emissive && (m.emissive.r + m.emissive.g + m.emissive.b) > 0.01 ? m.emissive.clone() : new THREE.Color(1, 1, 1)) : new THREE.Color(0, 0, 0),
+    emissiveIntensity: p.emissive > 0 ? p.emissive : 0,
+    side: isMask || isBlend ? THREE.DoubleSide : (m.side ?? THREE.FrontSide),
+    roughness: p.roughness,
+    metalness: p.metalness,
+    transparent: isBlend,
+    opacity: isBlend ? Math.min(0.45, m.opacity ?? 0.35) : 1,
+    alphaTest: isMask ? p.alphaCutoff : 0,
   });
   if (bumpy) s.normalScale.set(Math.sign(m.normalScale?.x) || 1, (Math.sign(m.normalScale?.y) || 1) * (way > 0 ? -1 : 1));
-  s.visible = m.visible !== false && !SKIP.test(meshName || "");
+  s.visible = m.visible !== false && (!SKIP.test(meshName || "") || isMask);
   const { clear, mean } = studyImage(m.map);
+  const flattenAlpha = clear && !isMask && !isBlend;
   const rest = new THREE.Vector3(...mean);
   s.onBeforeCompile = (shader) => {
-    if (clear) {
-      // See-through pixels get the average colour of the solid ones, as atlas.py's opaque() does.
+    if (flattenAlpha) {
+      // See-through pixels on opaque carriers get the average colour of solid ones, as atlas.py's opaque() does.
       shader.uniforms.restColor = { value: rest };
       shader.fragmentShader = "uniform vec3 restColor;\n" + shader.fragmentShader.replace("#include <map_fragment>", `
         vec4 seen = texture2D(map, vMapUv);
@@ -102,7 +115,7 @@ export function gameMaterial(m, meshName) {
       THREE.ShaderChunk.normal_fragment_maps.replace("mapN.xy *= normalScale;",
         "mapN.z = sqrt(max(0.0, 1.0 - dot(mapN.xy, mapN.xy)));\n\tmapN.xy *= normalScale;"));
   };
-  s.customProgramCacheKey = () => `game-look ${clear}`;
+  s.customProgramCacheKey = () => `game-look ${flattenAlpha} ${p.preset}`;
   return s;
 }
 

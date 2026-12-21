@@ -107,7 +107,7 @@ def rename_body(data, new, was=BODY):
 
 
 def from_glb(glb):
-    """Build the model as install.py does for Jason's place, or Lucia's for a woman. Returns (its files' folder, images, height, kind)."""
+    """Build the model as install.py does for Jason's place, or Lucia's for a woman. Returns (its files' folder, images, shine_path, info, kind)."""
     info = install.model_info(glb)
     kind = info.get("target")
     if kind not in KINDS:
@@ -116,10 +116,14 @@ def from_glb(glb):
     say(step="textures", text="Combining the textures")
     tool([os.path.join(ROOT, "tools", "zdd", "atlas.py"), os.path.abspath(glb), atlas])
     say(step="model", text="Building the game's model files")
-    tool([os.path.join(ROOT, "tools", "zdd", "build.py"), "--textures", atlas, "--target", KINDS[kind]["target"], "--into", "jeans", "--game", GAME,
-          "--mod", mod, "--vicerpf", install.VICERPF, "--own-skeleton", "--body"], isolated=True)
+    build_args = [os.path.join(ROOT, "tools", "zdd", "build.py"), "--textures", atlas, "--target", KINDS[kind]["target"], "--into", "jeans", "--game", GAME,
+                  "--mod", mod, "--vicerpf", install.VICERPF, "--own-skeleton", "--body"]
+    if info.get("facial", {}).get("keepMouth"):
+        build_args.append("--keep-mouth")
+    tool(build_args, isolated=True)
     images = [os.path.join(at(mod, install.STORE), f"{k:016x}.png") for k in (COLOUR, NORMAL)]
-    return mod, images, info.get("height"), kind
+    shine = os.path.join(atlas, "shine.png")
+    return mod, images, (shine if os.path.isfile(shine) else None), info, kind
 
 
 def from_archives(root, names):
@@ -165,17 +169,30 @@ def image(path, key):
     return b"IMG1" + struct.pack("<4I3I", *desc, pages, len(chunks), 0) + b"".join(struct.pack("<4Q", *c) for c in chunks) + data
 
 
-def pack_images(names, cid, images):
-    """The two pictures in the game's own compression, packed in a small copy of one of its stores."""
+def pack_images(names, cid, images, shine=None):
+    """The pictures in the game's own compression, packed in a small copy of one of its stores."""
     st, mods, done = (os.path.join(BUILD, f"images_{k}") for k in ("game", "mod", "out"))
     os.makedirs(os.path.dirname(at(st, UI)))
     os.makedirs(at(mods, UI))
-    keys = {k: name64(f"csw_{cid}_{k}") for k in ("colour", "normal")}
-    store.grow(at(GAME, UI), at(st, UI), [(at(GAME, install.STORE), old, keys[k]) for old, k in ((COLOUR, "colour"), (NORMAL, "normal"))])
-    for path, k in zip(images, keys.values()):
-        shutil.copy(path, os.path.join(at(mods, UI), f"{k:016x}.png"))
+    items = [("colour", COLOUR, images[0]), ("normal", NORMAL, images[1])]
+    if shine and os.path.isfile(shine):
+        items.append(("shine", COLOUR, shine))
+    keys = {k: name64(f"csw_{cid}_{k}") for k, _, _ in items}
+    store.grow(at(GAME, UI), at(st, UI), [(at(GAME, install.STORE), old, keys[k]) for k, old, _ in items])
+    for k, _, path in items:
+        shutil.copy(path, os.path.join(at(mods, UI), f"{keys[k]:016x}.png"))
     run(["mod", "pack", st, mods, "-o", done], names)
     return {k: image(at(done, UI), key) for k, key in keys.items()}
+
+
+def supports_custom_shine(names):
+    """Returns True when metaped_textures_g.zmt contains the henley cloth shine map (535e13f28ae835fe),
+    meaning CustomCharacters.exe can safely register a custom csw_{cid}_shine entry in csw_images.zmt."""
+    try:
+        zmt = run(["cat", "packs.rpf/packs/base/models/metaped_textures_g.zmt"], names)
+        return struct.pack("<Q", 0x535E13F28AE835FE) in zmt
+    except Exception:
+        return False
 
 
 def make(source, name, out):
@@ -199,6 +216,7 @@ def make(source, name, out):
         shutil.copy(install.NAMES, names)
         with open(names, "a", encoding="utf-8") as f:
             f.write("\n".join(["", *[p + e for p in (was_piece, piece) for e in ENDS], was_body, body, LIKE, ped, ""]))
+        shine_path, extra_info = None, {}
         if source in ("installed", "shelf"):
             entry = install.load()[source]
             root = install.RPF if source == "installed" else install.SHELF
@@ -209,7 +227,8 @@ def make(source, name, out):
             mod, images, _ = from_archives(root, names)
             height = entry.get("height")
         else:
-            mod, images, height, kind = from_glb(source)
+            mod, images, shine_path, extra_info, kind = from_glb(source)
+            height = extra_info.get("height")
 
         say(step="pack", text="Packing the character")
 
@@ -224,7 +243,11 @@ def make(source, name, out):
         run(["convert", "-o", like, f"{KITS}/{LIKE}.zkit"], names)
         xml = next(os.path.join(d, f) for d, _, fs in os.walk(like) for f in fs)
         mine = os.path.join(BUILD, "outfit.xml")
-        outfit.main(xml, mine, ped, piece, f"csw_{cid}_colour", f"csw_{cid}_normal")
+        use_custom_shine = bool(shine_path and supports_custom_shine(names))
+        outfit_args = [xml, mine, ped, piece, f"csw_{cid}_colour", f"csw_{cid}_normal"]
+        if use_custom_shine:
+            outfit_args.append(f"csw_{cid}_shine")
+        outfit.main(*outfit_args)
         with open(mine, "rb") as f:
             blobs["outfit"] = pack(names, "outfit", KITS, [(f"{LIKE}.zkit", f"{ped}.zkit")], {f"{ped}.zkit.xml": f.read()})
 
@@ -232,7 +255,7 @@ def make(source, name, out):
             for old, k in ((COLOUR, "colour"), (NORMAL, "normal")):
                 blobs[k] = image(at(root, install.STORE), old)
         else:
-            blobs.update(pack_images(names, cid, images))
+            blobs.update(pack_images(names, cid, images, shine=shine_path))
         if source not in ("installed", "shelf"):  # the model itself, so that places.py can put them in Jason's or Lucia's place
             with open(source, "rb") as f:
                 blobs["source"] = f.read()
@@ -240,6 +263,12 @@ def make(source, name, out):
             mean = [round(x) for x in im.convert("RGB").resize((1, 1), Image.BOX).getpixel((0, 0))]
 
         about, data = {"id": cid, "name": name, "height": height, "mean": mean, "body": kind, "made": time.strftime("%Y-%m-%d"), "parts": {}}, bytearray()
+        if extra_info.get("physics"):
+            about["physics"] = extra_info["physics"]
+        if extra_info.get("facial"):
+            about["facial"] = extra_info["facial"]
+        if extra_info.get("materials"):
+            about["materials"] = extra_info["materials"]
         for k, b in blobs.items():
             data += bytes(-len(data) % 16)
             about["parts"][k] = [len(data), len(b), hashlib.sha256(b).hexdigest()]

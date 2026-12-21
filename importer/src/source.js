@@ -80,15 +80,79 @@ export async function loadFiles(files, host) {
       root = gltf.scene || gltf.scenes[0];
       animations = gltf.animations || [];
       // VRM declares the role of each joint by glTF node index, even on rigs with opaque names.
-      const extensions = gltf.parser.json.extensions;
+      const json = gltf.parser.json;
+      const extensions = json.extensions;
       const roles = new Map();
       for (const [role, joint] of Object.entries(extensions?.VRMC_vrm?.humanoid?.humanBones || {}))
         if (Number.isInteger(joint?.node)) roles.set(joint.node, role);
       for (const joint of extensions?.VRM?.humanoid?.humanBones || [])
         if (Number.isInteger(joint?.node) && joint.bone && !roles.has(joint.node)) roles.set(joint.node, joint.bone);
-      if (roles.size) root.traverse((node) => {
-        const role = roles.get(gltf.parser.associations.get(node)?.nodes);
-        if (role) node.vrmHumanoidRole = role;
+
+      // VRM 1.0 VRMC_springBone and VRM 0.x secondaryAnimation spring bone chains.
+      const springs = new Map();
+      const vrm1Springs = extensions?.VRMC_springBone?.springs || [];
+      for (const sp of vrm1Springs) {
+        const joints = sp.joints || [];
+        for (let ji = 0; ji < joints.length; ji++) {
+          const j = joints[ji];
+          if (!Number.isInteger(j?.node)) continue;
+          // Skip terminal leaf nodes (last joint of a multi-joint chain has no child to swing).
+          if (joints.length > 1 && ji === joints.length - 1) continue;
+          springs.set(j.node, {
+            groupName: sp.name || "",
+            stiffness: Number.isFinite(j.stiffness) ? Math.max(4, Math.min(40, j.stiffness * 18)) : 12,
+            damping: Number.isFinite(j.dragForce) ? Math.max(0.1, Math.min(0.95, j.dragForce)) : 0.35,
+            gravity: Number.isFinite(j.gravityPower) ? Math.max(0, Math.min(2, j.gravityPower)) : 0.5,
+          });
+        }
+      }
+      for (const grp of extensions?.VRM?.secondaryAnimation?.boneGroups || []) {
+        for (const nodeIdx of grp.bones || []) {
+          if (!Number.isInteger(nodeIdx) || springs.has(nodeIdx)) continue;
+          springs.set(nodeIdx, {
+            groupName: grp.comment || "",
+            stiffness: Number.isFinite(grp.stiffiness) ? Math.max(4, Math.min(40, grp.stiffiness * 18)) : 12,
+            damping: Number.isFinite(grp.dragForce) ? Math.max(0.1, Math.min(0.95, grp.dragForce)) : 0.35,
+            gravity: Number.isFinite(grp.gravityPower) ? Math.max(0, Math.min(2, grp.gravityPower)) : 0.5,
+          });
+        }
+      }
+
+      // VRM 1.0 expressions and VRM 0.x blendShapeMaster -> map expression name to morph target names.
+      const vrmExpressions = {};
+      const morphNameOf = (meshIdx, morphIdx) => {
+        const mDef = json.meshes?.[meshIdx];
+        return mDef?.extras?.targetNames?.[morphIdx] || mDef?.primitives?.[0]?.extras?.targetNames?.[morphIdx] || null;
+      };
+      const addExprBinding = (exprName, meshIdx, morphIdx, weight = 1) => {
+        const morphName = morphNameOf(meshIdx, morphIdx);
+        if (!morphName) return;
+        if (!vrmExpressions[exprName]) vrmExpressions[exprName] = [];
+        vrmExpressions[exprName].push({ morphName, weight });
+      };
+      for (const [exprName, expr] of Object.entries(extensions?.VRMC_vrm?.expressions?.preset || {})) {
+        for (const bind of expr?.morphTargetBinds || []) {
+          const meshIdx = json.nodes?.[bind.node]?.mesh;
+          if (Number.isInteger(meshIdx) && Number.isInteger(bind.index)) {
+            addExprBinding(exprName, meshIdx, bind.index, bind.weight ?? 1);
+          }
+        }
+      }
+      for (const grp of extensions?.VRM?.blendShapeMaster?.blendShapeGroups || []) {
+        const exprName = grp.presetName && grp.presetName !== "unknown" ? grp.presetName : grp.name;
+        if (!exprName) continue;
+        for (const bind of grp.binds || []) {
+          if (Number.isInteger(bind.mesh) && Number.isInteger(bind.index)) {
+            addExprBinding(exprName, bind.mesh, bind.index, (bind.weight ?? 100) / 100);
+          }
+        }
+      }
+      if (Object.keys(vrmExpressions).length) root.userData._vrmExpressions = vrmExpressions;
+
+      if (roles.size || springs.size) root.traverse((node) => {
+        const nodeIdx = gltf.parser.associations.get(node)?.nodes;
+        if (roles.has(nodeIdx)) node.vrmHumanoidRole = roles.get(nodeIdx);
+        if (springs.has(nodeIdx)) node.vrmSpringBone = springs.get(nodeIdx);
       });
     }
   } catch (e) {
@@ -101,7 +165,7 @@ export async function loadFiles(files, host) {
   if (pending) await Promise.race([idle, new Promise((r) => setTimeout(r, 30000))]);
   if (finish) await finish();
   setTimeout(() => blobs.forEach((u) => URL.revokeObjectURL(u)), 60000);
-  return { root, animations, path, fileName: main.name, format: ext.toUpperCase(), size: main.size, missing: [...missing], notes };
+  return { root, animations, path, fileName: main.name, format: ext.toUpperCase(), size: main.size, missing: [...missing], notes, vrmExpressions: root.userData?._vrmExpressions || {} };
 }
 
 // The looks of a model's meshes: how many materials, which images, and the parts without a colour of their own.
@@ -180,6 +244,10 @@ export function describeSource(loaded) {
   const children = bones.map(() => []);
   parent.forEach((p, i) => p >= 0 && children[p].push(i));
 
+  const springBones = bones
+    .map((b, i) => (b.vrmSpringBone ? { boneIndex: i, name: b.name || `bone ${i}`, ...b.vrmSpringBone } : null))
+    .filter(Boolean);
+
   return {
     name: loaded.fileName.replace(/\.[^.]+$/, ""),
     fileName: loaded.fileName,
@@ -189,6 +257,8 @@ export function describeSource(loaded) {
     missing: loaded.missing,
     animations: loaded.animations,
     notes: loaded.notes?.length ? loaded.notes : undefined,
+    springBones,
+    vrmExpressions: loaded.vrmExpressions || {},
     root,
     norm,
     meshes,
@@ -234,7 +304,8 @@ export function checkSource(src, target) {
   if (src.missing.length)
     out.push({ level: "warn", text: `Missing texture${src.missing.length === 1 ? "" : "s"}: ${src.missing.slice(0, 6).join(", ")}${src.missing.length > 6 ? "…" : ""}. If you have them, drop them here.` });
   if (src.notes) out.push(...src.notes);
-  if (s.morphs) out.push({ level: "info", text: `Has blend shapes: these aren't kept` });
+  if (src.springBones?.length) out.push({ level: "ok", text: `VRM SpringBones detected (${src.springBones.length} joints): open Physics (P) to inspect or tune` });
+  if (s.morphs) out.push({ level: "ok", text: `Has blend shapes on ${s.morphs} mesh${s.morphs === 1 ? "" : "es"}: open Face (V) to map for lip-sync & expressions` });
   if (src.animations.length) out.push({ level: "info", text: `${src.animations.length} animation${src.animations.length === 1 ? "" : "s"} in the file (not used)` });
   return out;
 }

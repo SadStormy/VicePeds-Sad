@@ -261,15 +261,21 @@ pub fn pieces(src: &[u8], new: &[(String, &str)]) -> Result<Vec<u8>> {
     let (g, t) = groups(&es, 0x40)?;
     assemble(src, vec![(0x101, t), (types[0], items), (types[1], words)], &[(0, g, new.len() as u32, 1)])
 }
-/// Images: NEW [(colour's name, normal's name, average colour)], copies of the entries COLOUR and NORMAL.
-pub fn images(src: &[u8], colour: u64, normal: u64, new: &[(String, String, [u8; 3])]) -> Result<Vec<u8>> {
+/// Images: NEW [(colour's name, normal's name, optional shine's name, average colour)], copies of COLOUR, NORMAL, and optional SHINE.
+pub fn images_with_shine(
+    src: &[u8],
+    colour: u64,
+    normal: u64,
+    shine: u64,
+    new: &[(String, String, Option<String>, [u8; 3])],
+) -> Result<Vec<u8>> {
     let p = Parts::new(src)?;
     let (mut blob, mut maps) = (Vec::new(), Vec::new());
     for (m, old) in [(1usize, colour), (2, normal)] {
         let like = p.get(m, 0x60, old)?;
         ensure!([0x10, 0x30, 0x48].iter().all(|&o| r64(&like, o).ok() == Some(0)), "the game's own image isn't as expected");
         let mut es = BTreeMap::new();
-        for (c, n, mean) in new {
+        for (c, n, _, mean) in new {
             let key = name64(if m == 1 { c } else { n });
             let mut e = like.clone();
             w64(&mut e, 0, key);
@@ -280,6 +286,25 @@ pub fn images(src: &[u8], colour: u64, normal: u64, new: &[(String, String, [u8;
         let (g, t) = groups(&es, 0x60)?;
         maps.push((m, g, es.len() as u32, 1 | (blob.len() as u64) << 20));
         blob.extend(t);
+    }
+    let shines: Vec<&str> = new.iter().filter_map(|(_, _, s, _)| s.as_deref()).collect();
+    if !shines.is_empty() {
+        // Locate whichever remaining map (0, 3, or 4) holds the game's shine descriptor.
+        if let Some((m, like)) = [3usize, 4, 0].into_iter().find_map(|m| p.get(m, 0x60, shine).ok().map(|e| (m, e))) {
+            if [0x10, 0x30, 0x48].iter().all(|&o| r64(&like, o).ok() == Some(0)) {
+                let mut es = BTreeMap::new();
+                for s in shines {
+                    let key = name64(s);
+                    let mut e = like.clone();
+                    w64(&mut e, 0, key);
+                    w64(&mut e, 0x20, key);
+                    es.insert(key, e);
+                }
+                let (g, t) = groups(&es, 0x60)?;
+                maps.push((m, g, es.len() as u32, 1 | (blob.len() as u64) << 20));
+                blob.extend(t);
+            }
+        }
     }
     assemble(src, vec![(0x101, blob)], &maps)
 }

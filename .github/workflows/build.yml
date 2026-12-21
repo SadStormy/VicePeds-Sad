@@ -1,0 +1,122 @@
+name: Build and Test VicePeds
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux-checks:
+    name: Linux checks (Importer, Python, Rust, C++ unit tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: importer/package-lock.json
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python3 -m pip install --upgrade pip pillow
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch and patch external repositories
+        run: |
+          mkdir -p external
+          git clone --quiet https://github.com/0x000NULL/vicehook external/vicehook
+          git -C external/vicehook -c advice.detachedHead=false checkout --quiet fc663c511fab191f57e7e3611dd71bf26bddc0fe
+
+          git clone --quiet https://github.com/0x000NULL/vicerpf external/vicerpf
+          git -C external/vicerpf -c advice.detachedHead=false checkout --quiet 96f762cb0251befcc72c52c0fc0913248b900155
+          git -C external/vicerpf apply --whitespace=nowarn "$PWD/patches/vicerpf.patch"
+
+          git clone --quiet https://github.com/0x000NULL/vicerpf external/vicerpf-carve
+          git -C external/vicerpf-carve -c advice.detachedHead=false checkout --quiet 96f762cb0251befcc72c52c0fc0913248b900155
+          git -C external/vicerpf-carve apply --whitespace=nowarn "$PWD/patches/vicerpf-carve.patch"
+
+      - name: Build and test VicePeds Importer
+        working-directory: importer
+        run: |
+          npm ci
+          npm run build
+          npm run test-models
+          npm test
+
+      - name: Run Python syntax checks and unit tests
+        run: |
+          python3 -m py_compile \
+            tools/zdd/atlas.py \
+            tools/zdd/build.py \
+            tools/zdd/install.py \
+            tools/zdd/material_probe.py \
+            tools/zdd/bone_probe.py \
+            tools/characters/make.py \
+            tools/characters/outfit.py \
+            tools/blender/open_blend.py
+          python3 tools/zdd/test_atlas_materials.py
+          python3 tools/zdd/test_bone_protect.py
+
+      - name: Build and test Rust crates
+        run: |
+          cargo test --release --locked --manifest-path tools/characters/loader/Cargo.toml
+          cargo build --release --locked --manifest-path tools/characters/loader/Cargo.toml
+          cargo build --release --locked --manifest-path external/vicerpf/Cargo.toml
+          cargo build --release --locked --manifest-path external/vicerpf-carve/Cargo.toml
+
+      - name: Build and run portable C++17 unit tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iplugin/src tests/searchtest.cpp plugin/src/search.cpp -o /tmp/searchtest
+          /tmp/searchtest
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iplugin/src tests/keytest.cpp -o /tmp/keytest
+          /tmp/keytest
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iplugin/src tests/pacetest.cpp -o /tmp/pacetest
+          /tmp/pacetest
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Iplugin/src tests/jiggletest.cpp plugin/src/jiggle.cpp -o /tmp/jiggletest
+          /tmp/jiggletest
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Iplugin/src tests/facialtest.cpp plugin/src/facial.cpp -o /tmp/facialtest
+          /tmp/facialtest
+
+  windows-build:
+    name: Windows MSVC full build, CTest, and release packaging
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip pillow
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build, test, and package VicePeds & Importer
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Package
+
+      - name: Upload release packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: VicePeds-Windows-Release
+          path: release/*
+          if-no-files-found: error

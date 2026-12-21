@@ -1,7 +1,9 @@
-"""Turns Lance's outfit file (as XML) into the new character's: python -I outfit.py IN.xml OUT.xml NEWNAME [PIECE COLOUR NORMAL]
-PIECE and the two images (16 hex digits each, or names) replace the importer's own. His teeth and eyecaps draw nothing.
+"""Turns Lance's outfit file (as XML) into the new character's: python -I outfit.py IN.xml OUT.xml NEWNAME [PIECE COLOUR NORMAL [SHINE]]
+PIECE and the images (16 hex digits each, or names) replace the importer's own; optional SHINE replaces _0x9D1000D8
+(material roughness/metallic/specular atlas). His teeth and eyecaps draw nothing.
 His trousers become the carrier that holds the custom model (the piece and images tools/zdd/build.py writes), everything else he
-wears draws the game's invisible piece, and the trousers' hide lists switch off head, arms and feet, as wardrobe.py does for Jason.
+wears draws the game's invisible piece (CLOTHES slots are reserved for optional Tier 2 multi-carrier expansion: cutout/emissive/glass),
+and the trousers' hide lists switch off head, arms and feet, as wardrobe.py does for Jason.
 Every kit and outfit gets an id of its own: 26 of Lance's 41 kits are also in the shared list, where ours must not be looked up."""
 import os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -30,7 +32,9 @@ def main(src,dst,new,*own):
     carrier=CARRIER
     if own:
         from hashes import name64
-        hx=lambda v:(int(v,16) if re.fullmatch('[0-9a-f]{16}',v) else name64(v)).to_bytes(8,'little').hex(); carrier=(*map(hx,own),CARRIER[3])
+        hx=lambda v:(int(v,16) if re.fullmatch('[0-9a-f]{16}',v) else name64(v)).to_bytes(8,'little').hex()
+        mapped=tuple(map(hx,own))
+        carrier=mapped[:4] if len(mapped)>=4 else (*mapped,CARRIER[3])
     s=open(src,encoding='utf-8').read(); ids=[]
     def rec(m):
         r=m[0]; i=re.search(r'<_0x65121749>0x([0-9A-F]{8})<',r)[1]; ids.append(i)

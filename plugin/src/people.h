@@ -1,6 +1,9 @@
 // New characters out in the world: spawns one in front of the player, and takes the ones spawned here away again.
 #pragma once
 #include <cstdint>
+#include <vector>
+
+#include "main.h"
 
 namespace people {
 
@@ -9,6 +12,7 @@ bool spawn(uint64_t modelKey, const char* name, float height);
 
 // The ones spawned here that are still around.
 int count();
+const std::vector<Ped>& active();
 void removeAll();
 
 }  // namespace people

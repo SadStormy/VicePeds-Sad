@@ -12,6 +12,11 @@ import { animationPanel } from "./gameanims.js";
 import { rigPanel } from "./rigpanel.js";
 import { texturePanel } from "./texturepanel.js";
 import { isPicture } from "./materials.js";
+import { MATERIAL_PRESETS } from "./materialpresets.js";
+import { autoPhysics, PhysicsPreview } from "./physics.js";
+import { physicsPanel } from "./physicspanel.js";
+import { autoFaceMap, FacialPreview } from "./facemap.js";
+import { facePanel } from "./facepanel.js";
 import { EXPORTERS } from "./exporters/index.js";
 import { settingsWindow, keepButton, remembered } from "./settings.js";
 
@@ -22,6 +27,11 @@ const state = {
   src: null,
   map: new Map(),
   placed: new Map(), // joints put in place by hand: slot -> share of the height (placing.js), or null for a guess
+  physics: [], // dynamic jiggle bone mappings
+  physicsPreview: null,
+  materials: new Map(), // material key -> PBR preset override
+  faceMap: null, // blendshape & facial bone map
+  facialPreview: new FacialPreview(),
   past: [], // the mapping and placed joints before each change, for Undo
   placing: false,
   target: TARGETS.male,
@@ -33,7 +43,7 @@ const state = {
   selected: null,
 };
 window.__cs = state; // for debugging from the dev tools
-state.lib = { THREE, fit, autoMap, TARGETS, bakeMesh, loadFiles, describeSource, EXPORTERS, open: (...a) => openFiles(...a) };
+state.lib = { THREE, fit, autoMap, autoPhysics, autoFaceMap, TARGETS, bakeMesh, loadFiles, describeSource, EXPORTERS, open: (...a) => openFiles(...a) };
 
 const viewer = new Viewer($("canvas"));
 viewer.setFloor(state.target.feetY);
@@ -96,7 +106,11 @@ $("target").onchange = () => {
   state.target = TARGETS[$("target").value];
   viewer.setFloor(state.target.feetY);
   viewer.setGameSkeleton(state.target);
-  if (state.src) list($("checks"), checkSource(state.src, state.target));
+  if (state.src) {
+    list($("checks"), checkSource(state.src, state.target));
+    if (state.src.bones.length) state.physics = autoPhysics(state.src, state.map, state.target);
+    physicsUI.refresh();
+  }
   refit();
 };
 $("heightMode").onchange = () => {
@@ -143,6 +157,8 @@ function setMotion(on) {
 viewer.onTick((dt) => {
   if (state.motion) state.motion.update(dt);
   if (state.mixer) state.mixer.update(dt);
+  if (state.physicsPreview) state.physicsPreview.update(dt, !!(state.motion || state.mixer));
+  state.facialPreview.step(dt);
   anims.tick();
 });
 
@@ -159,7 +175,7 @@ $("loadAnim").onclick = () => showAnims(!anims.shown);
 let modeBefore = "both";
 function showAnims(on) {
   if (on === anims.shown) return;
-  if (on) setPlacing(false), textures.close();
+  if (on) setPlacing(false), textures.close(), physicsUI.close(), faceUI.close();
   if (on && textures.shown) return;
   // The panel stands where the original model does: only the fitted one is shown while it's open.
   if (on) modeBefore = viewer.mode;
@@ -328,7 +344,12 @@ function showFix() {
   $("rigModel").classList.toggle("wanted", !!src && !src.bones.length && src.meshes.length > 0);
   $("fixTextures").disabled = !src || !src.meshes.length || fixing;
   $("fixTextures").classList.toggle("wanted", lost && !fixing);
-  $("fixTextures").textContent = fixing ? "Fixing textures…" : src?.fixed ? "Textures fixed ✓" : "Fix textures";
+  $("fixTextures").textContent = fixing ? "Fixing textures…" : src?.fixed ? "Textures & Materials ✓" : "Textures & Materials";
+  $("physBtn").disabled = !src || !src.bones.length;
+  $("physBtn").textContent = state.physics.length ? `Physics bones (${state.physics.length})` : "Physics bones";
+  const faceCount = (state.faceMap?.morphs?.size || 0) + (state.faceMap?.bones?.size || 0);
+  $("faceBtn").disabled = !src || !src.meshes.length;
+  $("faceBtn").textContent = faceCount ? `Face & Blendshapes (${faceCount})` : "Face & Blendshapes";
 }
 
 // Resolves to "nothing" when the .blend file had nothing to bring back.
@@ -350,7 +371,7 @@ async function fixTextures(blend) {
     if (result.error) return (said = result.error);
     const skipped = Object.entries(result.skipped || {});
     const changed = await applyFix(src, result);
-    const glass = dropGlass(src);
+    const glass = dropGlass(src, state.materials);
     textures.refresh();
     src.fixed = changed + glass.length > 0;
     Object.assign(src.stats, describeLooks(src.meshes), { meshes: src.meshes.length });
@@ -382,11 +403,15 @@ async function fixTextures(blend) {
   }
 }
 $("fixTextures").onclick = () => (textures.shown ? textures.close() : textures.open());
+$("physBtn").onclick = () => (physicsUI.shown ? physicsUI.close() : physicsUI.open());
+$("faceBtn").onclick = () => (faceUI.shown ? faceUI.close() : faceUI.open());
 $("texBlend").onclick = () => fixTextures();
 $("texBlend").classList.toggle("hidden", !host?.fixTextures);
 $("rigModel").onclick = () => {
   if (rigger.shown) return rigger.close();
   if (textures.shown) textures.close(); // which opens the rig for a model without bones
+  physicsUI.close();
+  faceUI.close();
   rigger.open();
 };
 host?.onFixStep?.((text) => status(`${text}…`));
@@ -409,6 +434,8 @@ const rigger = rigPanel({
   before() {
     setPlacing(false);
     showAnims(false);
+    physicsUI.close();
+    faceUI.close();
     setMotion(false);
     stopClip();
     viewer.mark(null, null);
@@ -429,19 +456,49 @@ const rigger = rigPanel({
 });
 state.rigger = rigger;
 
-// The screen that puts pictures on the model's parts (texturepanel.js).
+// The screen that puts pictures & PBR material presets on the model's parts (texturepanel.js).
 const textures = texturePanel({
   viewer,
   host,
   status,
   source: () => state.src,
   busy: () => fixing,
+  materials: () => state.materials,
+  setMaterial(key, ov) {
+    state.materials.set(key, ov);
+    saveExtras();
+  },
+  resetMaterials(mode) {
+    state.materials.clear();
+    if (mode === "cloth" && state.src) {
+      const cloth = MATERIAL_PRESETS.cloth;
+      for (const mesh of state.src.meshes) {
+        for (const m of [].concat(mesh.material || [])) {
+          if (!m) continue;
+          const key = m.name || mesh.name;
+          state.materials.set(key, {
+            preset: cloth.id,
+            roughness: cloth.roughness,
+            metalness: cloth.metalness,
+            specular: cloth.specular,
+            emissive: cloth.emissive,
+            alphaMode: cloth.alphaMode,
+            alphaCutoff: cloth.alphaCutoff,
+            carrier: cloth.carrier,
+          });
+        }
+      }
+    }
+    saveExtras();
+  },
   before() {
     if (fixing) return false;
     if (rigger.shown) rigger.close(); // the dots are kept; it opens again afterwards
     if (rigger.shown) return false;
     setPlacing(false);
     showAnims(false);
+    physicsUI.close();
+    faceUI.close();
     modeBefore = viewer.mode;
     if (state.fitted && viewer.mode !== "fitted") $("viewMode").querySelector('[data-mode="fitted"]').click();
   },
@@ -460,15 +517,91 @@ const textures = texturePanel({
     if (modeBefore !== viewer.mode) $("viewMode").querySelector(`[data-mode="${modeBefore}"]`).click();
     viewer.frame();
     if (!state.src.bones.length) return rigger.open();
-    status("Export or install to keep the pictures: the model's own file stays as it was.");
+    status("Export or install to keep textures & material presets: the model's own file stays as it was.");
   },
 });
 state.textures = textures;
+
+// Dynamic jiggle physics bones panel (physicspanel.js).
+const physicsUI = physicsPanel({
+  viewer,
+  status,
+  source: () => state.src,
+  target: () => state.target,
+  map: () => state.map,
+  entries: () => state.physics,
+  setEntries(next) {
+    state.physics = next;
+    saveExtras();
+    showFix();
+    refit(true);
+  },
+  shake() {
+    if (state.physicsPreview) state.physicsPreview.shake(22);
+    else status("Fit the model with at least one physics bone first.", true);
+  },
+  before() {
+    if (fixing) return false;
+    if (rigger.shown) rigger.close();
+    if (rigger.shown) return false;
+    setPlacing(false);
+    showAnims(false);
+    textures.close();
+    faceUI.close();
+    modeBefore = viewer.mode;
+    if (state.fitted && viewer.mode !== "fitted") $("viewMode").querySelector('[data-mode="fitted"]').click();
+  },
+  closed() {
+    if (modeBefore !== viewer.mode) $("viewMode").querySelector(`[data-mode="${modeBefore}"]`).click();
+    viewer.frame();
+  },
+});
+state.physicsUI = physicsUI;
+
+// Face & Blendshapes panel (facepanel.js).
+const faceUI = facePanel({
+  viewer,
+  status,
+  source: () => state.src,
+  faceMap: () => state.faceMap,
+  setFaceMap(fm) {
+    state.faceMap = fm;
+    saveExtras();
+    showFix();
+    refit(true);
+  },
+  preview: state.facialPreview,
+  before() {
+    if (fixing) return false;
+    if (rigger.shown) rigger.close();
+    if (rigger.shown) return false;
+    setPlacing(false);
+    showAnims(false);
+    textures.close();
+    physicsUI.close();
+    modeBefore = viewer.mode;
+    if (state.fitted && viewer.mode !== "fitted") $("viewMode").querySelector('[data-mode="fitted"]').click();
+  },
+  changed() {
+    saveExtras();
+    showFix();
+    refit(true);
+  },
+  closed() {
+    if (modeBefore !== viewer.mode) $("viewMode").querySelector(`[data-mode="${modeBefore}"]`).click();
+    viewer.frame();
+  },
+});
+state.faceUI = faceUI;
 
 // SAMELOOK: it's the same model with other bones, and goes on using its materials and textures.
 function setSource(src, sameLook) {
   rigger.forget();
   textures.forget(sameLook);
+  physicsUI.forget();
+  faceUI.close();
+  state.facialPreview.reset();
+  state.physicsPreview = null;
   setMotion(false);
   stopClip();
   anims.forget();
@@ -489,7 +622,6 @@ function setSource(src, sameLook) {
   $("empty").classList.add("hidden");
   $("fileName").textContent = src.fileName;
   list($("checks"), checkSource(src, state.target));
-  showFix();
   $("autoMap").disabled = $("clearMap").disabled = !src.bones.length;
   state.installed = false;
 
@@ -497,6 +629,10 @@ function setSource(src, sameLook) {
   const saved = loadSavedMap(src);
   if (saved) state.map = saved;
   state.placed = loadPlaced(src);
+  if (!sameLook) state.materials = loadSavedMaterials(src);
+  state.physics = src.bones.length ? (loadSavedPhysics(src) ?? autoPhysics(src, state.map, state.target)) : [];
+  state.faceMap = loadSavedFace(src) ?? autoFaceMap(src);
+  showFix();
   state.fresh = true;
   renderSlots();
   refit(true);
@@ -509,6 +645,66 @@ const mapKey = (src) => {
   // Models rigged here all have the same bone names.
   return `cs-map:${src.bones.length}:${h}${src.rigged ? `:${src.fileName}` : ""}`;
 };
+const extraSuffix = (src) => mapKey(src).slice("cs-map:".length);
+function saveExtras() {
+  if (!state.src) return;
+  const suf = extraSuffix(state.src);
+  try {
+    localStorage.setItem(`cs-phys:${suf}`, JSON.stringify(state.physics));
+    localStorage.setItem(`cs-mat:${suf}`, JSON.stringify([...state.materials.entries()]));
+    if (state.faceMap) {
+      localStorage.setItem(`cs-face:${suf}`, JSON.stringify({
+        morphs: [...state.faceMap.morphs.entries()],
+        bakeToBones: state.faceMap.bakeToBones,
+        keepMouth: state.faceMap.keepMouth,
+        calibrated: state.faceMap.calibrated,
+      }));
+    }
+  } catch {}
+}
+function loadSavedPhysics(src) {
+  try {
+    const raw = localStorage.getItem(`cs-phys:${extraSuffix(src)}`);
+    if (!raw) return null;
+    const byName = new Map(src.info.map((b, i) => [b.name, i]));
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return null;
+    return arr
+      .map((e) => {
+        const idx = byName.has(e.sourceName) ? byName.get(e.sourceName) : e.sourceIndex;
+        return Number.isInteger(idx) && idx >= 0 && idx < src.bones.length && e.gameBone ? { ...e, sourceIndex: idx } : null;
+      })
+      .filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+function loadSavedMaterials(src) {
+  try {
+    const raw = localStorage.getItem(`cs-mat:${extraSuffix(src)}`);
+    return raw ? new Map(JSON.parse(raw)) : new Map();
+  } catch {
+    return new Map();
+  }
+}
+function loadSavedFace(src) {
+  try {
+    const raw = localStorage.getItem(`cs-face:${extraSuffix(src)}`);
+    if (!raw) return null;
+    const base = autoFaceMap(src);
+    const saved = JSON.parse(raw);
+    if (Array.isArray(saved.morphs)) {
+      const valid = new Set(base.allMorphNames);
+      base.morphs = new Map(saved.morphs.map(([k, vs]) => [k, (vs || []).filter((n) => valid.has(n))]).filter(([, vs]) => vs.length));
+    }
+    if (typeof saved.bakeToBones === "boolean") base.bakeToBones = saved.bakeToBones;
+    if (typeof saved.keepMouth === "boolean") base.keepMouth = saved.keepMouth;
+    if (saved.calibrated && typeof saved.calibrated === "object") Object.assign(base.calibrated, saved.calibrated);
+    return base;
+  } catch {
+    return null;
+  }
+}
 function saveMap() {
   if (!state.src) return;
   const names = Object.fromEntries([...state.map].map(([slot, i]) => [slot, state.src.info[i].name]));
@@ -684,6 +880,8 @@ function setPlacing(on) {
   if (state.placing) {
     showAnims(false);
     if (textures.shown) textures.close();
+    if (physicsUI.shown) physicsUI.close();
+    if (faceUI.shown) faceUI.close();
     setMotion(false);
     stopClip();
     if (viewer.mode === "original") $("viewMode").querySelector('[data-mode="fitted"]').click();
@@ -764,6 +962,8 @@ function doFit() {
   state.focusNext = null;
   setMotion(false);
   stopClip();
+  state.physicsPreview = null;
+  state.facialPreview.attach(null, null);
   if (state.fitted) {
     disposeObject(state.fitted.root, false);
     state.fitted = null;
@@ -789,8 +989,13 @@ function doFit() {
       heightMode: $("heightMode").value,
       height: Number($("heightValue").value),
       placed: state.placed,
+      physics: state.physics,
+      materials: state.materials,
+      facial: state.faceMap,
     });
     state.fitted = fitted;
+    state.physicsPreview = state.physics.length ? new PhysicsPreview(fitted, state.physics) : null;
+    state.facialPreview.attach(fitted.root, state.faceMap);
     viewer.setFitted(fitted);
     const tall = tallWarning();
     list($("report"), tall ? [{ level: "warn", text: tall }, ...fitted.report] : fitted.report);
@@ -842,6 +1047,8 @@ function showOriginalSize(src) {
 async function exportBytes(exporter) {
   setMotion(false);
   stopClip();
+  state.physicsPreview?.reset();
+  state.facialPreview.reset();
   restPose();
   return exporter.export(state.fitted);
 }
@@ -1135,7 +1342,7 @@ window.addEventListener("keydown", (e) => {
   if (k === "r" || (k === "Enter" && rigger.shown)) return rigger.shown ? rigger.go() : clickIf("rigModel");
   if (rigger.shown && !"?hofltx".includes(k) && !helpBox.classList.contains("open")) return k === "Escape" ? rigger.close() : undefined;
   const views = { 1: "original", 2: "both", 3: "fitted" };
-  if (k === "Escape") return helpBox.classList.contains("open") ? helpBox.classList.remove("open") : anims.shown ? showAnims(false) : textures.shown ? textures.close() : setPlacing(false);
+  if (k === "Escape") return helpBox.classList.contains("open") ? helpBox.classList.remove("open") : anims.shown ? showAnims(false) : textures.shown ? textures.close() : physicsUI.shown ? physicsUI.close() : faceUI.shown ? faceUI.close() : setPlacing(false);
   if (k === "?" || k === "h" || (k === "/" && e.shiftKey)) return helpBox.classList.toggle("open");
   if (k === "," && !helpBox.classList.contains("open")) return settings.open();
   if (k === "o") return $("fileInput").click();
@@ -1151,6 +1358,8 @@ window.addEventListener("keydown", (e) => {
   if (k === "g") return clickIf("showGame");
   if (k === "l") return clickIf("neon");
   if (k === "x") return clickIf("fixTextures");
+  if (k === "p") return clickIf("physBtn");
+  if (k === "v") return clickIf("faceBtn");
   if (k === "t") return clickIf("gameLook");
   if (k === "f") return viewer.frame();
   if (k === "e") return clickIf("export");

@@ -98,7 +98,7 @@ const about = (findBlender) => ({
   ask: get().ask, keepSize: get().keepSize, blender: findBlender(),
 });
 
-function handle(ipcMain, findBlender) {
+function handle(ipcMain, findBlender, onPathsChanged) {
   const windowOf = (e) => BrowserWindow.fromWebContents(e.sender);
   const answer = (error) => ({ ...about(findBlender), ...(error ? { error } : {}) });
   ipcMain.handle("settings", async (e, what) => {
@@ -109,6 +109,7 @@ function handle(ipcMain, findBlender) {
       else if (action === "findBlender") set({ blender: null });
       else if (action === "reset") {
         set({ ...START });
+        onPathsChanged?.();
         e.sender.reload(); // the page may not do that itself (will-navigate)
       }
       else if (action === "openFolder") {
@@ -136,6 +137,7 @@ function handle(ipcMain, findBlender) {
         if (!game && path.basename(to).toLowerCase() === "mods") to = path.dirname(to);
         if (!game && !isFolder(path.join(to, "mods"))) return answer("There is no mods folder in that one.");
         set(game ? { game: to } : { vodka: to });
+        onPathsChanged?.();
       } else if (action === "chooseBlender") {
         const { canceled, filePaths } = await dialog.showOpenDialog(windowOf(e), {
           title: "Where is Blender? Choose blender.exe", properties: ["openFile"], filters: [{ name: "Blender", extensions: ["exe"] }],

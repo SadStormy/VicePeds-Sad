@@ -1,8 +1,8 @@
 # VicePeds Importer
 
-Step 2 of VicePeds. A desktop app: drop in a character (OBJ, FBX, glTF and more, see Formats) and it fits the character
-onto GTA VI's skeleton, so the game's animations can drive it, and **puts it into the game in Jason's place**, with its
-own textures. Lucia can't be replaced yet.
+Step 2 of VicePeds. A desktop app: drop in a character (OBJ, FBX, glTF, VRM, `.blend` and more, see Formats) and it fits the character
+onto GTA VI's male (Jason) or female (Lucia) skeleton, configures dynamic physics bones, per-material PBR presets, and facial blendshapes/rigging,
+and **puts it into the game** with its own textures, shine/material atlas, and runtime physics/facial profiles.
 
 ## Run
 
@@ -35,13 +35,14 @@ down where that is, see `useWork` in `electron/settings.cjs`).
    are needed. Pick any other bone from a row's list to change it. Changes are remembered for that skeleton.
 3. **Pick the game skeleton**: male (Jason's) or female (Lucia's). **Height** keeps the model's own height, uses the
    game character's, or a height you type.
-4. **Test motion** moves the fitted model (arms up, elbows, marching, head turn, fists) to show how it bends.
-   **Game animations** (A) plays the game's own animations on it, see below.
-5. **Install…** puts the character into the game. Close the game first. It takes a minute or two: it combines the
-   textures, builds the game's files, packs them, reads them back to check them, and only then changes anything in
-   VODKA's `mods\rpf`. The same window has **Back to normal Jason**, and **Bring back …** for the character before
+4. **Configure Physics, Materials, and Face** (optional): open **Physics bones** (`P`) to auto-map and tune dynamic jiggle bones (hair, cloth, chest, tails, VRM SpringBones), **Textures & Materials** (`X`) to assign PBR Material Presets and drop ORM/roughness/metallic/emissive maps, and **Face & Blendshapes** (`V`) to preview/calibrate lip-sync, blinks, eye gaze, and morph-to-bone facial synthesis.
+5. **Test motion** moves the fitted model (arms up, elbows, marching, head turn, fists) to show how it bends, with live jiggle physics simulation.
+   **Game animations** (`A`) plays the game's own animations on it, see below.
+6. **Install…** puts the character into the game. Close the game first. It takes a minute or two: it combines the
+   colour, normal, and PBR shine textures, builds the game's files (protecting mapped physics and facial bones), packs them, reads them back to check them, and only then changes anything in
+   VODKA's `mods\rpf` (along with runtime `VicePeds.physics.json`, `VicePeds.facial.json`, and `VicePeds.materials.json` sidecars). The same window has **Back to normal Jason**, and **Bring back …** for the character before
    this one. One earlier character is kept; the window says so before it deletes an older one.
-6. **Export…** saves a `.glb`, named from the model (`average_man.glb`). The Save dialog opens in the Custom Characters
+7. **Export…** saves a `.glb`, named from the model (`average_man.glb`), including `characterswap` metadata for physics, material presets, and facial mapping plus preserved morph targets. The Save dialog opens in the Custom Characters
    folder (see Settings), where the plugin's menu lists it as "Average Man".
 
 The bar at the top shows where you are: **Load**, **Map bones**, **Check fit**, **Install**. A summary above the
@@ -58,13 +59,16 @@ ruler shows its height (pink) against the game character's (aqua).
 | B, G, L | bones, game skeleton, neon lights |
 | F | frame the view |
 | R | rig the model; then Enter rigs it, Esc cancels, Ctrl+Z undoes a drag |
+| P | Physics bones (jiggle) panel |
+| X | Textures & Material Presets panel |
+| V | Face & Blendshapes panel |
 | I | install into the game |
 | E | export |
 | , | settings |
 | ? | the shortcut list |
 
 **Save as new character** (in the Install window) makes a new person instead of replacing Jason: a `.character` file in VODKA's
-`mods\Custom Characters`, which the game loads at its next start. The game may stay open while it saves. See
+`mods\Custom Characters`, which the game loads at its next start (including shine textures and runtime physics, facial, and material profiles). The game may stay open while it saves. See
 [tools/characters](../tools/characters/README.md).
 
 ## Settings
@@ -94,9 +98,9 @@ a model is loaded. The colours of the bone lines, joints and lights are in `src/
 
 ## Game look
 
-The view shows the textures as the game will: solid, with the colour and surface images only (`src/look.js`, the same rules as
-`tools/zdd/atlas.py`). Metal, glass, glow and see-through settings don't reach the game, and made models look faded or hollow here.
-**Game look** (T) switches to what the file says. What is exported and installed is the same either way. A part whose colour image is
+The view shows each part using its resolved **Material Preset** (`src/look.js` and `src/materialpresets.js`, matching the PBR shine atlas built by
+`tools/zdd/atlas.py`): cloth, organic skin, leather, glossy plastic/vinyl, metal/chrome, wet eye, emissive glow, hair cutout, and clear glass.
+**Game look** (T) toggles between this game preview and the model's raw source materials. A part whose colour image is
 blank white is named under Checks: it will be white in the game.
 
 ## Game animations
@@ -111,26 +115,44 @@ the hips also move, to the model's size. Not read: faces, props, and the cutscen
 bends feet to the ground and blends clips, which the preview doesn't. Checked: 9,654 clips from 360 sets read without an error,
 every stored check value met.
 
-## Fix textures
+## Physics bones (jiggle)
 
-**Fix textures** (X) lists the model's parts with the image each one has. There are two ways to give a part its colours back.
+**Physics bones** (`P`) maps secondary dynamic bones (breasts, hair strands, ponytails, skirts, capes, tails, ears, accessories, and VRM 1.0 `VRMC_springBone` / VRM 0.x `secondaryAnimation` chains) onto verified GTA VI skeleton bones (`SEC_L/R_Full_Breast`, `Ponytail_Root`, `EarRig_*`, `BM_L/R_Butt`, `Tuck_L/R_Tgt`, `PH_BackpackPlayer`, etc., up to 20 per character).
 
-**From images** (`.png` `.jpg` `.webp` `.bmp` `.gif` `.tga` `.tif`): drop them on the window or choose them, and they go on the parts they
-are named after. Opening the panel does the same with images in the model's own folder, for parts that have none. Where the names say
-nothing, nothing is guessed: click the part, in the list or on the model, and then its image, or drop the image on the part. Surface
-images (`_N`, `_Normal`) go on too; roughness, metal and the like aren't used, since the game's material has no place for them.
-**Flip image** is for one that sits upside down. A model without texture coordinates can't take images. `src/texturepanel.js` is the
-panel, `matchPictures` in `src/materials.js` the matching.
+- **Auto-detect** reads VRM spring chains first, then classifies remaining weighted secondary bones by name across English and Japanese rigs.
+- Each bone has a preset (`Soft tissue`, `Loose hair`, `Ponytail`, `Cloth`, `Accessory`) plus live tuning for **Stiffness**, **Damping**, **Gravity**, **Max angle**, and optional **Stretch**.
+- **Shake test** and **Test motion** (`Space`) run a live 120 Hz spring-pendulum preview (`src/physics.js`) matching the runtime solver in `plugin/src/jiggle.cpp`.
+- Mapped physics bones are preserved by `tools/zdd/build.py` (never merged away during bone reduction) and driven in-game by `VicePeds.asi` via ViceHook `pedBoneRotationSet` / `pedBoneTransformSet` (toggleable in the F3 Settings menu).
 
-**From .blend file**: exporting from Blender keeps only colours that are one plain image; what a material works out with nodes is lost.
-This gets it back from the `.blend` file: the one beside the model under its name, one dropped on the window, or one you choose. It needs
-Blender (found in Program Files and Steam libraries, or asked for once), takes from seconds to a minute, and runs with the file's own
-scripts switched off. The `.blend` file is only read.
+## Textures & Material Presets
+
+**Fix textures / Materials** (`X`) lists the model's parts with their textures and per-material **Material Preset** (`src/materialpresets.js`, `src/texturepanel.js`).
+
+- **Material Presets**: choose from 9 presets (**Cloth**, **Organic skin**, **Leather**, **Glossy plastic**, **Metal / Armor**, **Wet eye**, **Emissive / Glow**, **Hair / Cutout**, **Glass / Visor**) or click **Auto presets** / **Classic cloth**, and fine-tune **Roughness**, **Metallic**, **Specular**, and **Emissive**. `tools/zdd/atlas.py` packs these (along with any ORM/roughness/metallic/specular maps) into a 2048×2048 PBR `shine.png` atlas (`_0x9D1000D8`), and emissive scales are written to `materials.json` for `PED::SET_PED_EMISSIVE_SCALE`.
+- **From images** (`.png` `.jpg` `.webp` `.bmp` `.gif` `.tga` `.tif`): drop them on the window or choose them, and they go on the parts they
+  are named after. Opening the panel does the same with images in the model's own folder, for parts that have none. Where the names say
+  nothing, nothing is guessed: click the part, in the list or on the model, and then its image, or drop the image on the part. Surface
+  images (`_N`, `_Normal`) and PBR maps (`_ORM`, `_Roughness`, `_Metallic`, `_Emissive`, `_Opacity`) are recognized automatically.
+  **Flip image** is for one that sits upside down. A model without texture coordinates can't take images. `src/texturepanel.js` is the
+  panel, `matchPictures` in `src/materials.js` and `pbrRole` in `src/materialpresets.js` handle matching.
+- **From .blend file**: exporting from Blender keeps only colours that are one plain image; what a material works out with nodes is lost.
+  This gets it back from the `.blend` file: the one beside the model under its name, one dropped on the window, or one you choose. It needs
+  Blender (found in Program Files and Steam libraries, or asked for once), takes from seconds to a minute, and runs with the file's own
+  scripts switched off. The `.blend` file is only read.
 
 `tools/blender/fix_textures.py` bakes each material that isn't plain into a colour and a surface image on the model's own texture
-coordinates; `src/textures.js` puts them on the model. It also takes off layers of clear glass, which the game would draw solid.
+coordinates; `src/textures.js` puts them on the model. Clear glass overlays are removed unless assigned the `Glass / Visor` preset.
 Export or install to keep the result: the model's file stays as it was. Left alone, with the reason under Checks: materials the
 `.blend` file lacks or whose images are missing from it, and textures that repeat across single faces.
+
+## Face & Blendshapes
+
+**Face & Blendshapes** (`V`) maps morph targets (ARKit 52, VRM 0.x/1.0 expressions, VRChat `vrc.v_*`, CC4/DAZ, and Japanese MMD shapes) and source facial bones onto GTA VI's real facial rig (`FB_Jaw`, `FB_L/R_Eyeball`, `FB_Retargeting_L/R_EyeLid`, `FB_Retargeting_L/R_EyebrowInner`, `FB_Retargeting_L/R_LipLower`, etc.; `src/facemap.js`, `src/facepanel.js`).
+
+- **Bake morphs to GTA VI facial bones** (on by default): converts blendshape vertex displacements into skin weights on GTA VI's facial bones so RAGE 9's bone-only `.zdd` mesh format animates jaw/lip-sync, blinks, brows, and smiles in-game, while keeping transformed `morphAttributes` in exported `.glb` files.
+- **Keep mouth / teeth / tongue** (`--keep-mouth`): preserves interior mouth meshes when a jaw/viseme rig is present.
+- **Test speech** and live sliders (Jaw, Blink, Smile/Frown, Brows, Eye gaze X/Y) preview both real morph targets and synthesized facial bones in the viewport.
+- In-game, `plugin/src/facial.cpp` drives player, NPC, and cutscene lip-sync (polling speech/phone/shooting/ragdoll/dead natives plus `nativeWatch` hooks on `PLAY_FACIAL_ANIM` and `PLAY_PED_AMBIENT_SPEECH_NATIVE`), blinks, gaze, and F3 mood presets.
 
 ## Formats
 
@@ -194,12 +216,14 @@ a bone of the model's.
    turn bones, so this is what makes them move the model the way they move the game's characters. The model's spine
    (usually 3 bones) is spread along the game's 7, the neck along its 3. Bones the model has no match for (palm,
    muscle, clothing and face helpers) are placed in proportion.
-4. Moves the skin weights: each model bone's weights go to the game bone it's mapped to. Spine and neck weights are
-   blended along the game's spine and neck by height. Twist, hair and other extra bones give their weights to the
-   nearest mapped bone above them. At most 4 weights per vertex.
+4. Moves the skin weights: each model bone's weights go to the game bone it's mapped to (including mapped physics
+   bones and source facial bones). Spine and neck weights are blended along the game's spine and neck by height.
+   Unmapped extra bones give their weights to the nearest mapped bone above them. At most 4 weights per vertex.
+5. Preserves transformed morph targets (`morphAttributes.position` / `normal`) in the exported `.glb` and synthesizes
+   GTA VI facial bone weights (`FB_Jaw`, `FB_Retargeting_*_EyeLid`, `FB_Retargeting_*_Eyebrow*`, `FB_Retargeting_*_Lip*`)
+   so RAGE 9's bone-only `.zdd` mesh format animates expressions and lip-sync in-game.
 
-Blend shapes (facial expressions) aren't kept. three.js reads at most 4 bone weights per vertex, so models with more
-lose the smallest ones.
+three.js reads at most 4 bone weights per vertex, so models with more lose the smallest ones.
 
 ## Tested
 
@@ -210,7 +234,8 @@ lose the smallest ones.
   skin weights on all 48,184 vertices.
 - Exporting and importing the export again changes nothing.
 - The desktop app loads Jason's 40 textures from the folder beside the model, and refuses files outside it.
-- `npm test` checks the bone name matcher against 47 names from the rigs above, and the numbered spines of Rigify and Meshy.
+- `npm test` checks the bone name matcher (71 names + Rigify/Meshy/Bip/VRM), joint placing, auto-rigging, `.mtl`/texture matching,
+  jiggle physics (`test-physics.mjs`), material presets (`test-materials.mjs`), and facial blendshapes/rig synthesis (`test-facial.mjs`).
 - Formats: one character saved as OBJ (with its .mtl, with a renamed one full of dead paths, and with none), DAE, 3DS, STL, PLY, USDZ and
   .blend, all opened in the app. `npm test` checks .mtl reading, finding textures and painted colours.
 - Rigging: `npm test` rigs the blocky characters and checks the joints, the mapping and the weights. Real models without their bones
@@ -228,8 +253,7 @@ lose the smallest ones.
 
 - Models over 5 m can look choppy when they move in the game (a 9.15 m one did; the cause isn't settled). The importer warns under
   Fit and in the Install window (`TALL` in `src/main.js`).
-- Hair is solid: see-through parts of a texture get its average colour.
-- The face doesn't move, and the eyes are still.
+- Single-carrier `hair_cutout` / `glass` transparency depends on the target RAGE 9 shader carrier (`tools/zdd/material_probe.py` inspects game `.zdd` / `metaped_textures_*.zmt` carriers; opaque carriers still flatten alpha to the average colour while packing per-material roughness/metallic/specular into the PBR `shine.png` atlas).
 - A texture that repeats inside one triangle is cut at its edge.
 - Clothes that Jason shares with other characters can show over him when a mission dresses him in them.
 - After a game update, install again: the window says when that's needed.
@@ -248,22 +272,29 @@ electron/main.cjs            window, texture access beside the model, save dialo
 electron/preload.cjs         what the page may ask the app for
 index.html                   the page and its styles
 src/main.js                  the interface
-src/source.js                loading models and textures, checks
+src/source.js                loading models, VRM SpringBone/expression metadata, textures, checks
 src/formats.js               OBJ, Collada, STL, PLY, 3DS and USDZ
 src/materials.js             .mtl files, and finding textures by name
+src/materialpresets.js       9 PBR Material Presets, PBR map role detection, serialization
+src/look.js                  preset-aware Game Look preview materials
 src/paint.js                 painted colours as a texture
 src/bonemap.js               bone name matching and the slots to map
+src/physics.js               dynamic bone (jiggle) auto-detection, GTA VI slot pool, 120 Hz spring preview
+src/physicspanel.js          the Physics bones (P) panel
+src/facemap.js               ARKit/VRM/VRChat/MMD facial mapping, morph-to-bone synthesis, live speech preview
+src/facepanel.js             the Face & Blendshapes (V) panel
+src/texturepanel.js          the Textures & Material Presets (X) panel
 src/rig.js                   a skeleton and skin weights for a model without them
 src/rigpanel.js              the rigging screen
-src/fit.js                   the fit
+src/fit.js                   the fit (bones, weights, morphs, physics/materials/facial metadata)
 src/motion.js                the test motion
 src/clips.js                 reads the game's animations
 src/gameanims.js             the Game animations panel, and a clip on the fitted model
 src/viewer.js                the 3D view
 src/exporters/               the exporters
-../tools/zdd/install.py      installing: atlas.py (textures), build.py (game files), vicerpf (packing), the checks
+../tools/zdd/install.py      installing: atlas.py (textures & shine), build.py (game files), vicerpf (packing), probes
 data/skeleton_*.json         the game skeletons, from SixNG exports (npm run skeletons)
-tools/                       skeleton extraction, test models, matcher test
+tools/                       skeleton extraction, test models, unit test suites
 ```
 
 `npm run skeletons` rebuilds `data/` from SixNG's `work/out` folder (path at the top of

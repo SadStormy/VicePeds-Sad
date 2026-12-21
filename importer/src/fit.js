@@ -8,6 +8,9 @@ import * as THREE from "three";
 import { SLOTS, SLOT } from "./bonemap.js";
 import { rest } from "./skeleton.js";
 import { isMissing, placeJoints, splitsFor, split, toShare } from "./placing.js";
+import { serializePhysics } from "./physics.js";
+import { resolveMaterialPreset, serializeMaterials } from "./materialpresets.js";
+import { FACIAL_BONE_TARGETS, serializeFacial, synthesizeFacialRig } from "./facemap.js";
 
 const SPINE = ["SKEL_Spine_Root", "SKEL_Spine0", "SKEL_Spine1", "SKEL_Spine2", "SKEL_Spine3", "SKEL_Spine4", "SKEL_Spine5", "SKEL_Spine6"];
 const NECK = ["SKEL_Neck0", "SKEL_Neck1", "SKEL_Neck2", "SKEL_Head"];
@@ -36,8 +39,8 @@ export function resetSource(src) {
   src.norm.updateMatrixWorld(true);
 }
 
-// A mesh's vertices and normals as drawn right now, in world space.
-export function bakeMesh(mesh, withNormals) {
+// A mesh's vertices and normals as drawn right now, in world space (plus transformed morph target deltas when withMorphs=true).
+export function bakeMesh(mesh, withNormals, withMorphs = false) {
   mesh.updateMatrixWorld(true);
   const g = mesh.geometry;
   const P = g.attributes.position;
@@ -46,15 +49,31 @@ export function bakeMesh(mesh, withNormals) {
   const pos = new Float32Array(n * 3);
   const nrm = N ? new Float32Array(n * 3) : null;
   const zero = new Uint8Array(n);
+  const srcMorphPos = withMorphs && g.morphAttributes?.position?.length ? g.morphAttributes.position : null;
+  const srcMorphNrm = withMorphs && g.morphAttributes?.normal?.length ? g.morphAttributes.normal : null;
+  const morphPos = srcMorphPos ? srcMorphPos.map(() => new Float32Array(n * 3)) : null;
+  const morphNrm = srcMorphNrm ? srcMorphNrm.map(() => new Float32Array(n * 3)) : null;
   const v = new THREE.Vector3();
   const nm = new THREE.Matrix3();
+  const lm = new THREE.Matrix3();
   if (!mesh.isSkinnedMesh) {
     nm.getNormalMatrix(mesh.matrixWorld);
+    lm.setFromMatrix4(mesh.matrixWorld);
     for (let i = 0; i < n; i++) {
       v.fromBufferAttribute(P, i).applyMatrix4(mesh.matrixWorld).toArray(pos, i * 3);
       if (N) v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize().toArray(nrm, i * 3);
+      if (srcMorphPos) {
+        for (let t = 0; t < srcMorphPos.length; t++) {
+          v.fromBufferAttribute(srcMorphPos[t], i).applyMatrix3(lm).toArray(morphPos[t], i * 3);
+        }
+      }
+      if (srcMorphNrm) {
+        for (let t = 0; t < srcMorphNrm.length; t++) {
+          v.fromBufferAttribute(srcMorphNrm[t], i).applyMatrix3(nm).toArray(morphNrm[t], i * 3);
+        }
+      }
     }
-    return { pos, nrm, zero };
+    return { pos, nrm, zero, morphPos, morphNrm };
   }
   const sk = mesh.skeleton;
   const B = sk.bones.map((b, i) => new THREE.Matrix4().multiplyMatrices(b ? b.matrixWorld : new THREE.Matrix4(), sk.boneInverses[i]).elements);
@@ -84,12 +103,21 @@ export function bakeMesh(mesh, withNormals) {
     }
     m.premultiply(post).multiply(pre);
     v.fromBufferAttribute(P, i).applyMatrix4(m).toArray(pos, i * 3);
-    if (N) {
-      nm.getNormalMatrix(m);
-      v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize().toArray(nrm, i * 3);
+    if (N || srcMorphNrm) nm.getNormalMatrix(m);
+    if (N) v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize().toArray(nrm, i * 3);
+    if (srcMorphPos) {
+      lm.setFromMatrix4(m);
+      for (let t = 0; t < srcMorphPos.length; t++) {
+        v.fromBufferAttribute(srcMorphPos[t], i).applyMatrix3(lm).toArray(morphPos[t], i * 3);
+      }
+    }
+    if (srcMorphNrm) {
+      for (let t = 0; t < srcMorphNrm.length; t++) {
+        v.fromBufferAttribute(srcMorphNrm[t], i).applyMatrix3(nm).toArray(morphNrm[t], i * 3);
+      }
     }
   }
-  return { pos, nrm, zero };
+  return { pos, nrm, zero, morphPos, morphNrm };
 }
 
 const worldPos = (o) => o.getWorldPosition(new THREE.Vector3());
@@ -138,29 +166,53 @@ function chainWeights(p, joints, bones, out, weight) {
   } else out.push([bones[best], weight]);
 }
 
-function toStandard(m) {
+function toStandard(m, materialOverrides, meshName = "") {
   if (!m) return new THREE.MeshStandardMaterial({ color: 0xbbbbbb, roughness: 0.8 });
+  let s;
   if (m.isMeshStandardMaterial) {
-    return m.clone();
+    s = m.clone();
+  } else {
+    const shin = typeof m.shininess === "number" ? m.shininess : 20;
+    s = new THREE.MeshStandardMaterial({
+      name: m.name,
+      color: m.color ? m.color.clone() : new THREE.Color(1, 1, 1),
+      map: m.map || null,
+      normalMap: m.normalMap || null,
+      roughnessMap: m.roughnessMap || null,
+      metalnessMap: m.metalnessMap || null,
+      aoMap: m.aoMap || null,
+      alphaMap: m.alphaMap || null,
+      emissive: m.emissive ? m.emissive.clone() : new THREE.Color(0, 0, 0),
+      emissiveMap: m.emissiveMap || null,
+      emissiveIntensity: m.emissiveIntensity ?? 1,
+      transparent: !!m.transparent,
+      opacity: m.opacity ?? 1,
+      alphaTest: m.alphaTest || 0,
+      side: m.side ?? THREE.FrontSide,
+      vertexColors: !!m.vertexColors,
+      roughness: THREE.MathUtils.clamp(1 - Math.sqrt(shin / 100) * 0.7, 0.25, 0.95),
+      metalness: 0,
+    });
+    if (m.normalScale && s.normalMap) s.normalScale.copy(m.normalScale);
   }
-  const shin = typeof m.shininess === "number" ? m.shininess : 20;
-  const s = new THREE.MeshStandardMaterial({
-    name: m.name,
-    color: m.color ? m.color.clone() : new THREE.Color(1, 1, 1),
-    map: m.map || null,
-    normalMap: m.normalMap || null,
-    alphaMap: m.alphaMap || null,
-    emissive: m.emissive ? m.emissive.clone() : new THREE.Color(0, 0, 0),
-    emissiveMap: m.emissiveMap || null,
-    transparent: !!m.transparent,
-    opacity: m.opacity ?? 1,
-    alphaTest: m.alphaTest || 0,
-    side: m.side ?? THREE.FrontSide,
-    vertexColors: !!m.vertexColors,
-    roughness: THREE.MathUtils.clamp(1 - Math.sqrt(shin / 100) * 0.7, 0.25, 0.95),
-    metalness: 0,
-  });
-  if (m.normalScale && s.normalMap) s.normalScale.copy(m.normalScale);
+  const key = m.name || meshName;
+  const ov = materialOverrides?.get?.(key) || materialOverrides?.get?.(m.name);
+  if (ov) {
+    const res = resolveMaterialPreset(m, ov, [meshName]);
+    s.roughness = res.roughness;
+    s.metalness = res.metalness;
+    if (res.emissive > 0.01) {
+      if (s.emissive.r + s.emissive.g + s.emissive.b < 0.05) s.emissive.setRGB(1, 1, 1);
+      s.emissiveIntensity = res.emissive;
+    }
+    if (res.alphaMode === "MASK") {
+      s.alphaTest = res.alphaCutoff ?? 0.5;
+      s.transparent = false;
+    } else if (res.alphaMode === "BLEND") {
+      s.transparent = true;
+    }
+    s.userData = { ...(s.userData || {}), vpMaterial: res };
+  }
   return s;
 }
 
@@ -173,6 +225,7 @@ function copyAttribute(attr) {
 // src: what describeSource() returned. map: Map slotId -> source bone index. target: a game skeleton.
 // options.heightMode: "model" (keep the model's own height), "target" (the game character's), "custom" (options.height).
 // options.placed: Map slotId -> where the user put that joint (see placing.js), or null for "wherever looks right".
+// options.physics: dynamic bone mappings from physics.js; options.materials: preset overrides; options.facial: facemap.js state.
 export function fit(src, map, target, options = {}) {
   const report = [];
   const placed = options.placed || new Map();
@@ -382,6 +435,25 @@ export function fit(src, map, target, options = {}) {
       }
     }
 
+    // Physics & source facial bones keep their own joint pivots on the fitted GTA VI skeleton.
+    const physList = Array.isArray(options.physics) ? options.physics : [];
+    const physIndexOf = (p) => (Number.isInteger(p?.sourceIndex) ? p.sourceIndex : p?.srcBone);
+    for (const p of physList) {
+      const si = physIndexOf(p);
+      if (Number.isInteger(si) && si >= 0 && si < src.bones.length && p.gameBone && R0.index.has(p.gameBone)) {
+        setAnchor(p.gameBone, Jb(si));
+      }
+    }
+    const faceMap = options.facial || null;
+    if (faceMap?.bones) {
+      for (const [role, srcIdx] of faceMap.bones) {
+        const gameBone = FACIAL_BONE_TARGETS[role];
+        if (gameBone && R0.index.has(gameBone) && Number.isInteger(srcIdx) && srcIdx >= 0 && srcIdx < src.bones.length) {
+          setAnchor(gameBone, Jb(srcIdx));
+        }
+      }
+    }
+
     // 5. Build the fitted game skeleton.
     const G = target.bones;
     const children = G.map(() => []);
@@ -460,8 +532,26 @@ export function fit(src, map, target, options = {}) {
       else if (spineSet.has(i)) rules[i] = { chain: "spine" };
       else if (exact !== undefined) rules[i] = { g: exact };
     });
+    // Route mapped physics bones and source facial bones directly to their dedicated GTA VI target bones.
+    let activePhysCount = 0;
+    for (const p of physList) {
+      const si = physIndexOf(p);
+      if (Number.isInteger(si) && si >= 0 && si < src.bones.length && p.gameBone && gi(p.gameBone) !== undefined) {
+        rules[si] = { g: gi(p.gameBone) };
+        activePhysCount++;
+      }
+    }
+    if (faceMap?.bones) {
+      for (const [role, srcIdx] of faceMap.bones) {
+        const gameBone = FACIAL_BONE_TARGETS[role];
+        if (gameBone && gi(gameBone) !== undefined && Number.isInteger(srcIdx) && srcIdx >= 0 && srcIdx < src.bones.length) {
+          rules[srcIdx] = { g: gi(gameBone) };
+        }
+      }
+    }
     if (gtaRig) report.push({ level: "info", text: "Uses the game's own bone names: weights kept bone for bone" });
     else report.push({ level: "info", text: `Spine: ${spineChain.length} model bone${spineChain.length === 1 ? "" : "s"} spread over the game's 7` });
+    if (activePhysCount) report.push({ level: "ok", text: `Physics bones: ${activePhysCount} dynamic bone${activePhysCount === 1 ? "" : "s"} mapped to GTA VI secondary bones` });
     const ruleFor = (i) => {
       for (let k = i; k >= 0; k = src.parent[k]) if (rules[k]) return rules[k];
       return { g: gi("SKEL_ROOT") };
@@ -487,8 +577,9 @@ export function fit(src, map, target, options = {}) {
     const p = new THREE.Vector3();
     for (const mesh of src.meshes) {
       const geo = mesh.geometry;
-      if (geo.morphAttributes && Object.keys(geo.morphAttributes).length) morphs++;
-      const baked = bakeMesh(mesh, !!geo.attributes.normal);
+      const hasMorphs = !!(geo.morphAttributes?.position?.length);
+      if (hasMorphs) morphs++;
+      const baked = bakeMesh(mesh, !!geo.attributes.normal, hasMorphs);
       const n = geo.attributes.position.count;
       const skinIndex = new Uint16Array(n * 4);
       const skinWeight = new Float32Array(n * 4);
@@ -543,16 +634,42 @@ export function fit(src, map, target, options = {}) {
       out.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(skinIndex, 4));
       out.setAttribute("skinWeight", new THREE.Float32BufferAttribute(skinWeight, 4));
       if (!baked.nrm) out.computeVertexNormals();
-      const mats = Array.isArray(mesh.material) ? mesh.material.map(toStandard) : toStandard(mesh.material);
+      if (baked.morphPos?.length) {
+        out.morphTargetsRelative = true;
+        out.morphAttributes.position = baked.morphPos.map((arr) => new THREE.BufferAttribute(arr, 3));
+        if (baked.morphNrm?.length) out.morphAttributes.normal = baked.morphNrm.map((arr) => new THREE.BufferAttribute(arr, 3));
+      }
+      const mats = Array.isArray(mesh.material)
+        ? mesh.material.map((m) => toStandard(m, options.materials, mesh.name))
+        : toStandard(mesh.material, options.materials, mesh.name);
       const sm = new THREE.SkinnedMesh(out, mats);
       sm.name = mesh.name || "mesh";
       sm.frustumCulled = false;
+      if (baked.morphPos?.length && mesh.morphTargetDictionary) {
+        sm.morphTargetDictionary = { ...mesh.morphTargetDictionary };
+        sm.morphTargetInfluences = new Array(baked.morphPos.length).fill(0);
+      }
       sm.bind(skeleton, new THREE.Matrix4());
       root.add(sm);
       meshes.push(sm);
     }
+
+    // 8. Synthesize GTA VI facial bone weights from morph targets when enabled.
+    const usedFacialBones = faceMap ? synthesizeFacialRig(root, faceMap, target) : new Set();
+
     if (zeroCount) report.push({ level: "warn", text: `${zeroCount} vertices had no bone weights: tied to the nearest joint` });
-    if (morphs) report.push({ level: "info", text: `Blend shapes (facial expressions) on ${morphs} mesh${morphs === 1 ? "" : "es"} are not kept` });
+    if (morphs) {
+      report.push({
+        level: "ok",
+        text: usedFacialBones.size
+          ? `Blend shapes kept on ${morphs} mesh${morphs === 1 ? "" : "es"} and synthesized onto ${usedFacialBones.size} GTA VI facial bone${usedFacialBones.size === 1 ? "" : "s"}`
+          : `Blend shapes preserved on ${morphs} mesh${morphs === 1 ? "" : "es"}`,
+      });
+    }
+
+    const serializedPhysics = serializePhysics(physList, target);
+    const serializedMaterials = serializeMaterials(src, options.materials);
+    const serializedFacial = serializeFacial(faceMap, usedFacialBones);
 
     root.userData.characterswap = {
       tool: "VicePeds Importer",
@@ -561,6 +678,9 @@ export function fit(src, map, target, options = {}) {
       height: +height.toFixed(3),
       boneMap: Object.fromEntries([...map].map(([slot, i]) => [slot, src.bones[i].name])),
       ...(placed.size ? { placed: [...placed.keys()] } : {}),
+      ...(serializedPhysics.length ? { physics: serializedPhysics } : {}),
+      ...(Object.keys(serializedMaterials).length ? { materials: serializedMaterials } : {}),
+      ...(serializedFacial ? { facial: serializedFacial } : {}),
     };
     // Where each joint ended up, and how to say a place as a share of the height (for placing by hand).
     const rootZ = gp("SKEL_ROOT").z;

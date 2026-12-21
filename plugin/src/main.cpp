@@ -7,17 +7,24 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <atomic>
+#include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 
+#include "bone_budget.h"
 #include "custom.h"
+#include "facial.h"
 #include "follow.h"
+#include "jiggle.h"
 #include "movement.h"
 #include "clearance.h"
 #include "natives.h"
@@ -34,6 +41,7 @@
 #include "lead.h"
 #include "places.h"
 #include "util.h"
+#include "vh_ext.h"
 #include "welcome.h"
 
 namespace {
@@ -252,6 +260,8 @@ void loadSettings() {
     g_mouseOn = GetPrivateProfileIntW(L"menu", L"mouse", 1, g_iniPath.c_str()) != 0;
     g_closeOnPick = GetPrivateProfileIntW(L"menu", L"close_on_pick", 1, g_iniPath.c_str()) != 0;
     g_welcome = GetPrivateProfileIntW(L"menu", L"welcome", 1, g_iniPath.c_str()) != 0;
+    jiggle::setMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"jiggle", 2, g_iniPath.c_str())));
+    facial::setMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"facial", 2, g_iniPath.c_str())));
     preview::setHidePlayer(g_hideMe);
 }
 
@@ -833,6 +843,31 @@ void buildSettings(Page& p) {
                            if (!g_adjustCamera) notifyf("Camera distance works while camera adjustment is on");
                        },
                        -1, "", std::to_string(std::lround(follow::zoom * 100)) + "%"});
+    p.items.push_back({"Jiggle physics", [] {
+                           if (!jiggle::available()) return notifyf("Update ViceHook.dll for bone physics support");
+                           const int next = (jiggle::mode() + 1) % 4;
+                           jiggle::setMode(next);
+                           saveValue(L"menu", L"jiggle", std::to_wstring(next));
+                       },
+                       -1, "Dynamic hair, cloth, and soft-tissue bone physics",
+                       jiggle::available() ? jiggle::modeLabel(jiggle::mode()) : "Needs newer ViceHook"});
+    {
+        static const char* kFaceModes[] = {"Off", "Player", "Player & NPCs"};
+        p.items.push_back({"Facial animation", [] {
+                               if (!jiggle::available()) return notifyf("Update ViceHook.dll for facial bone support");
+                               const int next = (facial::mode() + 1) % 3;
+                               facial::setMode(next);
+                               saveValue(L"menu", L"facial", std::to_wstring(next));
+                           },
+                           -1, "Lip-sync, blinking, eye gaze, and cutscene expressions",
+                           jiggle::available() ? kFaceModes[std::clamp(facial::mode(), 0, 2)] : "Needs newer ViceHook"});
+        p.items.push_back({"Facial expression", [] {
+                               const int next = (static_cast<int>(facial::moodOverride()) + 1) % 8;
+                               facial::setMoodOverride(static_cast<facial::Mood>(next));
+                           },
+                           -1, "Test or lock a facial expression on the player",
+                           facial::moodName(facial::moodOverride())});
+    }
     p.items.push_back(heading("For testing the mod"));
     p.items.push_back({"Clearance diagnostic", [] {
                            if (!g_adjustCamera) return notifyf("Enable camera adjustment first");
@@ -1625,11 +1660,84 @@ void welcomeTick() {
     else welcome::draw(keyName(bound(kBindMenu)).c_str(), strength, preview::aspect());
 }
 
+// Optional emissive intensity scale per character from loader\materials.json & VicePeds.materials.json.
+std::map<uint64_t, float> g_emissiveByKey;
+float g_jasonEmissive = 0.0f;
+float g_luciaEmissive = 0.0f;
+
+void loadEmissiveScales(const std::wstring& modsDir) {
+    g_emissiveByKey.clear();
+    g_jasonEmissive = g_luciaEmissive = 0.0f;
+    for (const std::wstring& rel : {L"\\Custom Characters\\loader\\materials.json", L"\\VicePeds.materials.json"}) {
+        std::ifstream f(modsDir + rel, std::ios::binary);
+        if (!f) continue;
+        std::ostringstream ss;
+        ss << f.rdbuf();
+        const std::string s = ss.str();
+        // Scan top-level entries for "emissiveScale": <float>
+        size_t pos = 0;
+        while ((pos = s.find("\"emissiveScale\"", pos)) != std::string::npos) {
+            const size_t colon = s.find(':', pos + 15);
+            if (colon == std::string::npos) break;
+            const float val = std::strtof(s.c_str() + colon + 1, nullptr);
+            if (val > 0.05f) {
+                // Walk backwards to the enclosing key ("<16hex>", "jason", or "lucia").
+                size_t brace = s.rfind('{', pos);
+                if (brace != std::string::npos) {
+                    const size_t q2 = s.rfind('"', brace);
+                    const size_t q1 = q2 != std::string::npos && q2 > 0 ? s.rfind('"', q2 - 1) : std::string::npos;
+                    if (q1 != std::string::npos) {
+                        const std::string key = s.substr(q1 + 1, q2 - q1 - 1);
+                        if (key == "jason") g_jasonEmissive = val;
+                        else if (key == "lucia") g_luciaEmissive = val;
+                        else if (key.size() == 16) {
+                            char* end = nullptr;
+                            const uint64_t mk = std::strtoull(key.c_str(), &end, 16);
+                            if (end && end == key.c_str() + 16) g_emissiveByKey[mk] = val;
+                        }
+                    }
+                }
+            }
+            pos = colon + 1;
+        }
+    }
+}
+
+void applyEmissiveScale(Ped ped) {
+    if (!ped.valid() || !ENTITY::DOES_ENTITY_EXIST(ped)) return;
+    if (g_emissiveByKey.empty() && g_jasonEmissive <= 0.0f && g_luciaEmissive <= 0.0f) return;
+    constexpr uint64_t kJasonKey = 0xFBF1DAE41545B75Dull;
+    constexpr uint64_t kLuciaKey = 0x6B13B6B43F959856ull;
+    const uint64_t model = vh::invoke<uint64_t>(0x6DEF2C9A2589560Cull, ped);
+    float scale = 0.0f;
+    if (const auto it = g_emissiveByKey.find(model); it != g_emissiveByKey.end()) scale = it->second;
+    else if (model == kJasonKey) scale = g_jasonEmissive;
+    else if (model == kLuciaKey) scale = g_luciaEmissive;
+    if (scale > 0.05f) PED::SET_PED_EMISSIVE_SCALE(ped, std::min(scale, 5.0f));
+}
+
+void onUnload() {
+    bone_budget::shared().clearAll(
+        [](Ped p, int t) { vh_ext::clearBoneRotation(p, t); },
+        [](Ped p, int t) { vh_ext::clearBoneTransform(p, t); });
+    jiggle::clearAll();
+    facial::clearAll();
+    lead::remove();
+}
+
 void scriptMain() {
     // Set up here rather than in DllMain, outside the loader lock.
     loadSettings();
     loadMovement();
-    follow::init(g_iniPath.substr(0, g_iniPath.find_last_of(L"\\/") + 1));
+    const std::wstring modsSlash = g_iniPath.substr(0, g_iniPath.find_last_of(L"\\/") + 1);
+    const std::wstring modsDir = (!modsSlash.empty() && (modsSlash.back() == L'\\' || modsSlash.back() == L'/'))
+                                     ? modsSlash.substr(0, modsSlash.size() - 1)
+                                     : modsSlash;
+    follow::init(modsSlash);
+    vh_ext::init();
+    jiggle::init(modsDir);
+    facial::init(modsDir);
+    loadEmissiveScales(modsDir);
     if (GetPrivateProfileIntW(L"menu", L"clearance_once", 0, g_iniPath.c_str()) &&
         WritePrivateProfileStringW(L"menu", L"clearance_once", nullptr, g_iniPath.c_str())) clearance::start();
     style::init(g_module);   // the menu's pictures, into mods/VicePeds
@@ -1661,7 +1769,18 @@ void scriptMain() {
     g_keyCount = 0;  // keys pressed before the pages existed
     swap::recall();
     lead::install();
+    LARGE_INTEGER simFreq{}, simPrev{};
+    QueryPerformanceFrequency(&simFreq);
+    QueryPerformanceCounter(&simPrev);
     for (;;) {
+        LARGE_INTEGER simNow{};
+        QueryPerformanceCounter(&simNow);
+        const float simDt = simFreq.QuadPart > 0
+                                ? std::clamp(static_cast<float>(static_cast<double>(simNow.QuadPart - simPrev.QuadPart) /
+                                                                static_cast<double>(simFreq.QuadPart)),
+                                             0.001f, 0.05f)
+                                : (1.0f / 60.0f);
+        simPrev = simNow;
         g_searching = !g_stack.empty() && g_stack.back() == g_searchPage;
         mouse::want(!g_stack.empty() && g_mouseOn);
         const mouse::Frame pointing = mouse::take();
@@ -1692,6 +1811,25 @@ void scriptMain() {
         }
         follow::tick(g_adjustCamera && g_stack.empty() && preview::state() == preview::State::None);
         movement::tick(follow::modelHeight(), follow::active());
+        // Drive dynamic jiggle physics, facial animation/lip-sync, and emissive material scale via ViceHook.
+        {
+            const Ped me = PLAYER::PLAYER_PED_ID();
+            const std::vector<Ped>& spawned = people::active();
+            auto& budget = bone_budget::shared();
+            budget.beginFrame();
+            jiggle::tick(me, spawned, simDt);
+            facial::tick(me, spawned, simDt, budget);
+            budget.commit(
+                bone_budget::kMaxManaged,
+                [](Ped p, int t, float rx, float ry, float rz) { return vh_ext::setBoneRotation(p, t, rx, ry, rz); },
+                [](Ped p, int t) { vh_ext::clearBoneRotation(p, t); },
+                [](Ped p, int t, float tx, float ty, float tz, float sx, float sy, float sz) {
+                    return vh_ext::setBoneTransform(p, t, tx, ty, tz, sx, sy, sz);
+                },
+                [](Ped p, int t) { vh_ext::clearBoneTransform(p, t); });
+            applyEmissiveScale(me);
+            for (const Ped& npc : spawned) applyEmissiveScale(npc);
+        }
         preview::want(show, follow::heightOf(show));
         // Left / Right turn the preview while held (unless a menu key was moved onto them).
         int turn = 0;
@@ -1749,13 +1887,13 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID exiting) {
         scriptRegister(module, preview::scriptMain);  // its own script: spawning waits frames, the menu doesn't
         scriptRegister(module, probe::scriptMain);    // its own script: a fault in the game stops only the probe
         keyboardHandlerRegister(onKey);
-        // The game's code mustn't jump into an unloaded plugin: lead's hook comes off before a reload (ViceHook newer
-        // than 0.9.1 says when), else as the plugin is unloaded. At the game's exit nothing is unloaded.
+        // The game's code mustn't jump into an unloaded plugin: hooks & bone overrides come off before a reload
+        // (ViceHook newer than 0.9.1 says when), else as the plugin is unloaded. At the game's exit nothing is unloaded.
         if (const HMODULE hook = GetModuleHandleW(L"ViceHook.dll"))
             if (const auto reg = reinterpret_cast<void (*)(HMODULE, void (*)())>(GetProcAddress(hook, "unloadHandlerRegister")))
-                reg(module, lead::remove);
+                reg(module, onUnload);
     } else if (reason == DLL_PROCESS_DETACH) {
-        if (!exiting) lead::remove();
+        if (!exiting) onUnload();
         keyboardHandlerUnregister(onKey);
         scriptUnregister(module);
     }

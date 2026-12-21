@@ -19,7 +19,7 @@ use vicerpf_core::hash::{joaat, name64};
 use vicerpf_core::rpf::Archive;
 use vicerpf_core::write::{self, Change};
 
-const VERSION: &str = "1.1.3";
+const VERSION: &str = "1.2.0";
 pub const LIKE: &str = "cs_lance_the_dancer"; // whose place in the lists a new person's is a copy of, and whose outfit
 pub const LIKE_WOMAN: &str = "cs_alicia"; // a woman's: one of the 906 on ambient_femalebody, Lucia's skeleton
 const LIKE_OUTFIT: u32 = 0x56E2_1FF9;
@@ -27,6 +27,7 @@ pub const PIECE: &str = "player_story000_01_pantswork_mr1_000_regular_mw_long_fu
 pub const PIECE_WOMAN: &str = "player_story000_00_pantsjeans_fr1_001_slim_hw_long_full"; // Lucia's (install.CARRIERS)
 const COLOUR: u64 = 0x120d_713e_5b4b_c26b;
 const NORMAL: u64 = 0xf912_ffb0_fec5_ccd3;
+const SHINE: u64 = 0x535e_13f2_8ae8_35fe;
 const MOST: usize = 500; // the game has room for 3,500 people and 2,714 of its own
 const COMMON: &str = "common.rpf";
 const STORE: &str = "data/ttdb/ui/platform.ttpf";
@@ -153,8 +154,13 @@ fn build(exe: &Exe, at: &Place, list: &[Character], to: &Path) -> Result<()> {
     psin::finish(&mut outfits)?;
     let people = psin::new_people(&people, &list.iter().map(|c| (c.ped(), c.body_name(), c.like_person())).collect::<Vec<_>>())?;
     let pieces = psin::pieces(&cat(exe, &game, "packs/base/models/metapeds_player.zmt")?, &list.iter().map(|c| (c.piece(), c.like_piece())).collect::<Vec<_>>())?;
-    let images = psin::images(&cat(exe, &game, "packs/base/models/metaped_textures_g.zmt")?, COLOUR, NORMAL,
-        &list.iter().map(|c| (c.colour_name(), c.normal_name(), c.mean)).collect::<Vec<_>>())?;
+    let images = psin::images_with_shine(
+        &cat(exe, &game, "packs/base/models/metaped_textures_g.zmt")?,
+        COLOUR,
+        NORMAL,
+        SHINE,
+        &list.iter().map(|c| (c.colour_name(), c.normal_name(), c.shine.as_ref().map(|_| c.shine_name()), c.mean)).collect::<Vec<_>>(),
+    )?;
 
     let under = open(exe, &at.under(COMMON))?;
     let text = |name: &str| -> Result<String> { Ok(String::from_utf8(cat(exe, &under, name)?)?) };
@@ -188,7 +194,14 @@ fn build(exe: &Exe, at: &Place, list: &[Character], to: &Path) -> Result<()> {
     for (name, d) in &new { ensure!(cat(exe, &back, name)? == *d, "{name} reads back differently") }
     ensure!(back.entries.len() == under.entries.len() + new.len() - 2, "files are missing from what was written");
 
-    let adds: Vec<_> = list.iter().flat_map(|c| [(name64(&c.colour_name()), &c.colour), (name64(&c.normal_name()), &c.normal)]).collect();
+    let mut adds: Vec<(u64, &store::Image)> = Vec::new();
+    for c in list {
+        adds.push((name64(&c.colour_name()), &c.colour));
+        adds.push((name64(&c.normal_name()), &c.normal));
+        if let Some(shine) = &c.shine {
+            adds.push((name64(&c.shine_name()), shine));
+        }
+    }
     let store = store::grow(&std::fs::read(at.under(STORE))?, &adds)?;
     std::fs::write(to.join(STORE), &store)?;
     let back = store::names(&std::fs::read(to.join(STORE))?)?;
@@ -217,13 +230,31 @@ fn read_all(exe: &Exe, files: &[PathBuf], bad: &mut Vec<(String, String)>) -> Ve
 fn bail_read() -> Result<Character> { bail!("it is damaged") }
 
 /// What the menu reads: a line per character (key, height, name, file), and one per file left out ("!", file, why).
+/// Also writes loader\physics.json, loader\facial.json, and loader\materials.json for VicePeds.asi runtime drivers.
 fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &str) -> Result<()> {
     let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
     let mut s = String::new();
-    for c in list { writeln!(s, "{:016x}\t{:.2}\t{}\t{}\t{}\t{}\t{}", name64(&c.ped()), c.height, clean(&c.name), clean(&c.file), if c.female { "female" } else { "male" }, c.ped(), if c.source { "source" } else { "" })? }
+    let (mut phys, mut face, mut mats) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
+    for c in list {
+        let key = format!("{:016x}", name64(&c.ped()));
+        writeln!(s, "{key}\t{:.2}\t{}\t{}\t{}\t{}\t{}", c.height, clean(&c.name), clean(&c.file), if c.female { "female" } else { "male" }, c.ped(), if c.source { "source" } else { "" })?;
+        if c.physics.is_array() && !c.physics.as_array().unwrap().is_empty() {
+            phys.insert(key.clone(), c.physics.clone());
+        }
+        if c.facial.is_object() && !c.facial.as_object().unwrap().is_empty() {
+            face.insert(key.clone(), c.facial.clone());
+        }
+        if let Some(obj) = c.materials.as_object() {
+            let emissive_scale = obj.values().filter_map(|v| v.get("emissive").and_then(Value::as_f64)).fold(0.0f64, f64::max);
+            mats.insert(key, json!({ "hasEmissive": emissive_scale > 0.05, "emissiveScale": emissive_scale, "presets": c.materials }));
+        }
+    }
     for (f, why) in bad { writeln!(s, "!\t{}\t{}", clean(f), clean(why))? }
     if !fault.is_empty() { writeln!(s, "!\t\t{}", clean(fault))? }
     std::fs::write(at.loader.join("list.txt"), s)?;
+    let _ = std::fs::write(at.loader.join("physics.json"), serde_json::to_vec_pretty(&Value::Object(phys))?);
+    let _ = std::fs::write(at.loader.join("facial.json"), serde_json::to_vec_pretty(&Value::Object(face))?);
+    let _ = std::fs::write(at.loader.join("materials.json"), serde_json::to_vec_pretty(&Value::Object(mats))?);
     Ok(())
 }
 
@@ -262,7 +293,14 @@ fn load(at: &Place, log: &mut String) -> Result<()> {
     let exe = Exe::load(&at.game.join("game_scarlett_master.exe"))?;
     let mut bad = Vec::new();
     let mut list = read_all(&exe, &files, &mut bad);
-    let names: Vec<u64> = list.iter().flat_map(|c| [name64(&c.colour_name()), name64(&c.normal_name())]).collect();
+    let mut names: Vec<u64> = Vec::new();
+    for c in &list {
+        names.push(name64(&c.colour_name()));
+        names.push(name64(&c.normal_name()));
+        if c.shine.is_some() {
+            names.push(name64(&c.shine_name()));
+        }
+    }
 
     // another mod's files: kept, and built on
     for rel in FILES {

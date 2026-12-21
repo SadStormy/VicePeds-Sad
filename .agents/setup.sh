@@ -32,7 +32,7 @@ get_source() {
 }
 
 mkdir -p "$ROOT/external"
-get_source "vicehook" "https://github.com/0x000NULL/vicehook" "baeb45c9808c0c88f282f239c06ed4e7868732cb" ""
+get_source "vicehook" "https://github.com/0x000NULL/vicehook" "fc663c511fab191f57e7e3611dd71bf26bddc0fe" ""
 get_source "vicerpf" "https://github.com/0x000NULL/vicerpf" "96f762cb0251befcc72c52c0fc0913248b900155" "vicerpf.patch"
 get_source "vicerpf-carve" "https://github.com/0x000NULL/vicerpf" "96f762cb0251befcc72c52c0fc0913248b900155" "vicerpf-carve.patch"
 

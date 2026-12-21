@@ -118,6 +118,9 @@ def load():
 
 
 CAMERA = os.path.join(os.path.dirname(RPF), "VicePeds.camera")
+PHYSICS_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.physics.json")
+FACIAL_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.facial.json")
+MATERIAL_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.materials.json")
 
 
 def camera_profile(entry):
@@ -129,6 +132,35 @@ def camera_profile(entry):
         return "0 0 0\n"
     size, ns = entry["files"][PACKS]
     return f"{mm['jason']} {size} {ns // 100 + 116444736000000000} {mm['lucia']}\n"
+
+
+def write_runtime_profiles(entry):
+    """Write Jason/Lucia runtime profiles (physics, facial, materials) alongside VicePeds.camera."""
+    slots = slots_of(entry)
+    phys, face, mats = {}, {}, {}
+    for t, meta in slots.items():
+        glb = source(meta)
+        info = {}
+        if glb:
+            try:
+                info = model_info(glb)
+            except Exception:
+                info = {}
+        if info.get("physics"):
+            phys[t] = info["physics"]
+        if info.get("facial"):
+            face[t] = info["facial"]
+        if info.get("materials"):
+            emissive_scale = max((float(v.get("emissive") or 0) for v in info["materials"].values() if isinstance(v, dict)), default=0.0)
+            mats[t] = {"hasEmissive": emissive_scale > 0.05, "emissiveScale": round(emissive_scale, 3), "presets": info["materials"]}
+    for path, obj in ((PHYSICS_PROFILES, phys), (FACIAL_PROFILES, face), (MATERIAL_PROFILES, mats)):
+        try:
+            tmp = path + ".new"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(obj, f, indent=1)
+            os.replace(tmp, path)
+        except OSError:
+            pass
 
 
 def carrier_height(root, slot="jason"):
@@ -155,12 +187,14 @@ def save(record):
     with open(profile, "w", encoding="ascii") as f:
         f.write(camera_profile(record["installed"]))
     os.replace(profile, CAMERA)
+    write_runtime_profiles(record["installed"])
     try:
         os.replace(tmp, RECORD)
     except BaseException:
         with open(profile, "w", encoding="ascii") as f:
             f.write(camera_profile(load()["installed"]))
         os.replace(profile, CAMERA)
+        write_runtime_profiles(load()["installed"])
         raise
 
 
@@ -590,6 +624,7 @@ def build_and_place(plan):
     try:
         for t in order:
             glb, meta = plan[t]
+            info = model_info(glb)
             atlas = os.path.join(BUILD, "atlas_" + t)
             region = "full" if len(order) == 1 else "top" if t == "jason" else "bottom"
             say(step="textures", text=f"Combining the textures ({WHO[t]})")
@@ -597,7 +632,8 @@ def build_and_place(plan):
             say(step="model", text=f"Building the game's model files ({WHO[t]})")
             tool([os.path.join(HERE, "build.py"), "--textures", atlas, "--target", t, "--into", "jeans", "--game", GAME,
                   "--mod", mod, "--vicerpf", VICERPF, *(["--own-skeleton"] if meta.get("own") else []),
-                  *(["--body"] if meta.get("fitted") else [])], isolated=True)
+                  *(["--body"] if meta.get("fitted") else []),
+                  *(["--keep-mouth"] if info.get("facial", {}).get("keepMouth") else [])], isolated=True)
         if len(order) == 2:  # both share the two images: his half and hers
             from PIL import Image
             import wardrobe

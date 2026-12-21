@@ -89,9 +89,15 @@ export async function applyFix(src, result) {
   return changed.size;
 }
 
-// Takes the clear layers off the model. Returns their names.
-export function dropGlass(src) {
-  const glass = glassMeshes(src);
+// Takes the clear layers off the model (unless explicitly kept via the "glass" material preset). Returns their names.
+export function dropGlass(src, materialOverrides) {
+  const glass = glassMeshes(src).filter((mesh) => {
+    if (!materialOverrides?.size) return true;
+    return ![].concat(mesh.material).some((m) => {
+      const ov = m && (materialOverrides.get(m.name) || materialOverrides.get(mesh.name));
+      return ov?.preset === "glass";
+    });
+  });
   if (!glass.length || glass.length === src.meshes.length) return [];
   for (const mesh of glass) {
     mesh.visible = false;

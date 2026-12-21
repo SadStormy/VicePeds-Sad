@@ -30,12 +30,17 @@ pub struct Character {
     pub outfit: Vec<u8>,
     pub colour: Image,
     pub normal: Image,
+    pub shine: Option<Image>,
+    pub physics: serde_json::Value,
+    pub facial: serde_json::Value,
+    pub materials: serde_json::Value,
 }
 impl Character {
     pub fn ped(&self) -> String { format!("csw_{}_10", self.id) }
     pub fn piece(&self) -> String { format!("csw_{}_piece", self.id) }
     pub fn colour_name(&self) -> String { format!("csw_{}_colour", self.id) }
     pub fn normal_name(&self) -> String { format!("csw_{}_normal", self.id) }
+    pub fn shine_name(&self) -> String { format!("csw_{}_shine", self.id) }
     pub fn body_name(&self) -> String { body_name(&self.id, self.female) }
     /// The game's piece the model was built as, and whose place in the list of people a new one's is a copy of.
     pub fn like_piece(&self) -> &'static str { if self.female { crate::PIECE_WOMAN } else { crate::PIECE } }
@@ -68,40 +73,150 @@ fn archive(exe: &Exe, bytes: &[u8], want: &[(String, &str)]) -> Result<()> {
     Ok(())
 }
 
+/// Parses the GTA6CHAR header and JSON metadata without opening game archives (also used in unit tests).
+pub fn parse_header(b: &[u8]) -> Result<(u32, serde_json::Value, usize)> {
+    let u = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
+    ensure!(b.starts_with(b"GTA6CHAR"), "it isn't a character file");
+    let format = u(8).context("it is cut short")?;
+    if format != FORMAT && format != FORMAT_WOMAN {
+        bail!("it was made for another version (format {format}): update VicePeds, or save it again with the importer")
+    }
+    let n = u(12).context("it is cut short")? as usize;
+    let json: serde_json::Value = serde_json::from_slice(b.get(16..16usize.saturating_add(n)).context("it is cut short")?)
+        .context("its description isn't readable")?;
+    let start = (16 + n).next_multiple_of(16);
+    Ok((format, json, start))
+}
+
+pub fn extract_part(b: &[u8], json: &serde_json::Value, start: usize, what: &str) -> Result<Vec<u8>> {
+    let p = &json["parts"][what];
+    let (at, len) = (
+        p[0].as_u64().with_context(|| format!("it has no {what}"))?,
+        p[1].as_u64().with_context(|| format!("it has no {what}"))?,
+    );
+    let at = start.checked_add(usize::try_from(at)?).context("it is damaged")?;
+    let d = b.get(at..at.checked_add(usize::try_from(len)?).context("it is damaged")?).context("it is cut short")?;
+    let sum: String = Sha256::digest(d).iter().map(|x| format!("{x:02x}")).collect();
+    ensure!(p[2].as_str() == Some(&sum), "it is damaged (its {what})");
+    Ok(d.to_vec())
+}
+
 pub fn read(exe: &Exe, path: &Path) -> Result<Character> {
     let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     ensure!(std::fs::metadata(path)?.len() <= LARGEST, "it is too large to be a character");
     let b = std::fs::read(path)?;
-    let u = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
-    ensure!(b.starts_with(b"GTA6CHAR"), "it isn't a character file");
-    let format = u(8).context("it is cut short")?;
-    if format != FORMAT && format != FORMAT_WOMAN { bail!("it was made for another version (format {format}): update VicePeds, or save it again with the importer") }
-    let n = u(12).context("it is cut short")? as usize;
-    let json: serde_json::Value = serde_json::from_slice(b.get(16..16usize.saturating_add(n)).context("it is cut short")?).context("its description isn't readable")?;
-    let start = (16 + n).next_multiple_of(16);
+    let (format, json, start) = parse_header(&b)?;
     let id = json["id"].as_str().context("it has no id")?.to_string();
     ensure!((1..=32).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'), "its id isn't valid");
     let name: String = json["name"].as_str().unwrap_or(&id).chars().filter(|c| !c.is_control()).take(60).collect();
-    let part = |what: &str| -> Result<Vec<u8>> {
-        let p = &json["parts"][what];
-        let (at, len) = (p[0].as_u64().with_context(|| format!("it has no {what}"))?, p[1].as_u64().with_context(|| format!("it has no {what}"))?);
-        let at = start.checked_add(usize::try_from(at)?).context("it is damaged")?;
-        let d = b.get(at..at.checked_add(usize::try_from(len)?).context("it is damaged")?).context("it is cut short")?;
-        let sum: String = Sha256::digest(d).iter().map(|x| format!("{x:02x}")).collect();
-        ensure!(p[2].as_str() == Some(&sum), "it is damaged (its {what})");
-        Ok(d.to_vec())
-    };
+    let part = |what: &str| extract_part(&b, &json, start, what);
     let mut mean = [0u8; 3];
     for (i, m) in mean.iter_mut().enumerate() { *m = json["mean"][i].as_u64().unwrap_or(128).min(255) as u8 }
     let female = json["body"].as_str() == Some("female");
     ensure!(female == (format == FORMAT_WOMAN), "its description doesn't match its format");
     let height = json["height"].as_f64().filter(|h| (0.05..=100.0).contains(h)).unwrap_or(0.0);
     let source = json["parts"]["source"].is_array();
-    let c = Character { file, name, height, female, source, mean, model: part("model")?, body: part("body")?, outfit: part("outfit")?,
-        colour: Image::parse(&part("colour")?)?, normal: Image::parse(&part("normal")?)?, id };
+    let shine = if json["parts"]["shine"].is_array() {
+        Some(Image::parse(&part("shine")?)?)
+    } else {
+        None
+    };
+    let physics = json.get("physics").cloned().unwrap_or(serde_json::Value::Null);
+    let facial = json.get("facial").cloned().unwrap_or(serde_json::Value::Null);
+    let materials = json.get("materials").cloned().unwrap_or(serde_json::Value::Null);
+    let c = Character {
+        file, name, height, female, source, mean,
+        model: part("model")?, body: part("body")?, outfit: part("outfit")?,
+        colour: Image::parse(&part("colour")?)?, normal: Image::parse(&part("normal")?)?,
+        shine, physics, facial, materials, id,
+    };
     let p = c.piece();
     archive(exe, &c.model, &[(p.clone(), "zdd"), (format!("{p}+hi"), "zdd"), (format!("{p}+lo"), "zdd")]).context("its model")?;
     archive(exe, &c.body, &[(c.body_name(), "zft")]).context("its skeleton")?;
     archive(exe, &c.outfit, &[(c.ped(), "zkit")]).context("its outfit")?;
     Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn make_img1() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"IMG1");
+        for w in [1u32, 2, 3, 4, 1, 1, 0] {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+        // One chunk: page=0, offset=0, codec=0, padding=0
+        for q in [0u64, 0, 0, 0] {
+            out.extend_from_slice(&q.to_le_bytes());
+        }
+        out.extend_from_slice(&vec![0xABu8; 256]);
+        out
+    }
+
+    fn build_char_blob(format: u32, mut meta: serde_json::Value, blobs: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut parts = serde_json::Map::new();
+        for (k, d) in blobs {
+            while data.len() % 16 != 0 { data.push(0); }
+            let sum: String = Sha256::digest(d).iter().map(|x| format!("{x:02x}")).collect();
+            parts.insert((*k).into(), json!([data.len(), d.len(), sum]));
+            data.extend_from_slice(d);
+        }
+        meta["parts"] = serde_json::Value::Object(parts);
+        let head_json = serde_json::to_vec(&meta).unwrap();
+        let mut out = b"GTA6CHAR".to_vec();
+        out.extend_from_slice(&format.to_le_bytes());
+        out.extend_from_slice(&(head_json.len() as u32).to_le_bytes());
+        out.extend_from_slice(&head_json);
+        while out.len() % 16 != 0 { out.push(0); }
+        out.extend_from_slice(&data);
+        out
+    }
+
+    #[test]
+    fn v1_character_without_optional_fields_parses() {
+        let img = make_img1();
+        let raw = build_char_blob(
+            FORMAT,
+            json!({"id": "hero", "name": "Hero", "body": "male", "height": 1.82, "mean": [120, 90, 80]}),
+            &[("colour", img.clone()), ("normal", img)],
+        );
+        let (fmt, meta, start) = parse_header(&raw).unwrap();
+        assert_eq!(fmt, FORMAT);
+        assert!(meta["parts"]["shine"].is_null());
+        assert!(meta.get("physics").is_none());
+        assert!(Image::parse(&extract_part(&raw, &meta, start, "colour").unwrap()).is_ok());
+    }
+
+    #[test]
+    fn v2_character_with_shine_physics_facial_materials_parses() {
+        let img = make_img1();
+        let raw = build_char_blob(
+            FORMAT_WOMAN,
+            json!({
+                "id": "valkyrie",
+                "name": "Valkyrie",
+                "body": "female",
+                "height": 1.72,
+                "mean": [200, 180, 170],
+                "physics": [{"bone": "Ponytail_Root", "stiffness": 18.0, "damping": 0.4}],
+                "facial": {"hasFacial": true, "jaw": "FB_Jaw", "eyeL": "FB_L_Eyeball", "eyeR": "FB_R_Eyeball"},
+                "materials": {"Armor": {"preset": "metal", "roughness": 0.25, "metalness": 0.95, "emissive": 0.0}}
+            }),
+            &[("colour", img.clone()), ("normal", img.clone()), ("shine", img)],
+        );
+        let (fmt, meta, start) = parse_header(&raw).unwrap();
+        assert_eq!(fmt, FORMAT_WOMAN);
+        assert!(meta["parts"]["shine"].is_array());
+        assert_eq!(meta["physics"][0]["bone"], "Ponytail_Root");
+        assert_eq!(meta["facial"]["jaw"], "FB_Jaw");
+        assert_eq!(meta["materials"]["Armor"]["preset"], "metal");
+        let shine_img = Image::parse(&extract_part(&raw, &meta, start, "shine").unwrap()).unwrap();
+        assert_eq!(shine_img.pages, 1);
+        assert_eq!(body_name("valkyrie", true).len(), 16);
+        assert_eq!(body_name("valkyrie", false).len(), 21);
+    }
 }

@@ -43,6 +43,11 @@ int count() {
     return static_cast<int>(g_out.size());
 }
 
+const std::vector<Ped>& active() {
+    forgetGone();
+    return g_out;
+}
+
 void removeAll() {
     forgetGone();
     for (Ped& p : g_out) ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&p));

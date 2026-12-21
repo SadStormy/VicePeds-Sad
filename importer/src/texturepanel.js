@@ -2,6 +2,7 @@
 // Pictures come from files the user gives or from the model's folder; "From .blend" is the other way (main.js).
 import * as THREE from "three";
 import { isNormalMap, isPicture, loadPicture, matchPictures, nearPictures, pictureRole } from "./materials.js";
+import { MATERIAL_PRESETS, PRESET_LIST, pbrRole, resolveMaterialPreset } from "./materialpresets.js";
 import { fromBottom, hasPicture, isGlass } from "./textures.js";
 
 const $ = (id) => document.getElementById(id);
@@ -9,7 +10,7 @@ const WIDTH = 332; // of the panel and its margin, as in index.html
 const MOST = 90; // pictures in the tray
 const some = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
-// ctx: { viewer, host, source(), status(text, isError), busy(), before(), changed(fixed), closed() }
+// ctx: { viewer, host, source(), status(text, isError), busy(), before(), changed(fixed), closed(), materials?(), setMaterial?(key, ov), resetMaterials?(mode) }
 export function texturePanel(ctx) {
   const { viewer } = ctx;
   const panel = { shown: false };
@@ -27,11 +28,18 @@ export function texturePanel(ctx) {
         p.uv ||= !!mesh.geometry.attributes.uv;
       }
     // A part keeps its place and number when its material is replaced by another.
-    parts = [...found.values()].map((p, id) => ({
-      ...p, id,
-      label: p.material.name || p.meshes[0].name || `Part ${id + 1}`,
-      bare: p.uv && !hasPicture(p.material) && !isGlass(p.material),
-    }));
+    const overrides = ctx.materials?.() || new Map();
+    parts = [...found.values()].map((p, id) => {
+      const key = p.material.name || p.meshes[0]?.name || `material_${id}`;
+      const meshNames = p.meshes.map((m) => m.name || "");
+      const ov = overrides.get(key) || overrides.get(p.material.name);
+      const resolved = resolveMaterialPreset(p.material, ov, meshNames);
+      return {
+        ...p, id, key, meshNames, resolved,
+        label: p.material.name || p.meshes[0].name || `Part ${id + 1}`,
+        bare: p.uv && !hasPicture(p.material) && !isGlass(p.material),
+      };
+    });
     if (chosen !== null && !parts[chosen]) chosen = null;
   }
   const namesOf = (p) => [p.material.name, hasPicture(p.material) ? "" : p.material.map?.name, ...new Set(p.meshes.map((m) => m.name)), parts.length === 1 ? ctx.source().name : ""];
@@ -41,22 +49,55 @@ export function texturePanel(ctx) {
     past.push({ fixed: ctx.source().fixed || ctx.source().partly, wore: ctx.source().meshes.map((m) => [m, m.material]) });
     if (past.length > 60) past.shift();
   }
-  // PICTURES: { colour, normal } textures; null takes one off, undefined leaves it.
+  // PICTURES: { colour, normal, roughness, metallic, orm, emissive, alpha } textures; null takes one off, undefined leaves it.
   function wear(part, pictures) {
     const was = part.material, bottom = fromBottom(ctx.source());
-    const now = new THREE.MeshStandardMaterial({ name: was.name, side: was.side, roughness: 0.8, metalness: 0, map: was.map || null, normalMap: was.normalMap || null });
+    const now = new THREE.MeshStandardMaterial({
+      name: was.name,
+      side: was.side,
+      roughness: typeof was.roughness === "number" ? was.roughness : 0.8,
+      metalness: typeof was.metalness === "number" ? was.metalness : 0,
+      map: was.map || null,
+      normalMap: was.normalMap || null,
+      roughnessMap: was.roughnessMap || null,
+      metalnessMap: was.metalnessMap || null,
+      emissiveMap: was.emissiveMap || null,
+      alphaMap: was.alphaMap || null,
+      emissiveIntensity: was.emissiveIntensity ?? 1,
+      alphaTest: was.alphaTest ?? 0,
+      transparent: !!was.transparent,
+      opacity: was.opacity ?? 1,
+    });
     if (was.color) now.color.copy(was.color);
+    if (was.emissive) now.emissive.copy(was.emissive);
     if (was.normalScale) now.normalScale.copy(was.normalScale);
-    for (const [key, t] of [["map", pictures.colour], ["normalMap", pictures.normal]]) {
-      if (t === undefined) continue;
+    const assign = (key, t) => {
+      if (t === undefined) return;
       now[key] = t;
-      if (!t) continue;
-      const old = was[key];
+      if (!t) return;
+      const old = was[key] || was.map;
       t.flipY = bottom;
       // Where the picture sits on the model is the model's business, not the file's.
       if (old && hasPicture(was)) (t.channel = old.channel), t.repeat.copy(old.repeat), t.offset.copy(old.offset), (t.rotation = old.rotation), t.center.copy(old.center);
       t.needsUpdate = true;
+    };
+    assign("map", pictures.colour);
+    assign("normalMap", pictures.normal);
+    if (pictures.orm !== undefined) {
+      assign("roughnessMap", pictures.orm);
+      assign("metalnessMap", pictures.orm);
+      if (pictures.orm) now.roughness = 1, now.metalness = 1;
+    } else {
+      assign("roughnessMap", pictures.roughness);
+      assign("metalnessMap", pictures.metallic);
     }
+    assign("emissiveMap", pictures.emissive);
+    if (pictures.emissive) {
+      now.emissive.setRGB(1, 1, 1);
+      now.emissiveIntensity = Math.max(now.emissiveIntensity || 0, 1.2);
+    }
+    assign("alphaMap", pictures.alpha);
+    if (pictures.alpha) now.alphaTest = Math.max(now.alphaTest || 0, 0.5);
     if (pictures.colour) now.color.setRGB(1, 1, 1);
     // three.js turns green round for glTF meshes without tangents (see applyFix in textures.js).
     if (pictures.normal) now.normalScale.set(1, !bottom && was.normalMap && was.normalScale ? Math.sign(was.normalScale.y) || 1 : bottom ? 1 : -1);
@@ -67,10 +108,15 @@ export function texturePanel(ctx) {
     const out = {}, failed = [];
     for (const f of files) {
       const { role } = pictureRole(f.name);
-      if (role === "other" && files.length > 1) continue;
-      const t = await loadPicture(f, role !== "normal");
+      const pbr = role === "other" ? pbrRole(f.name) : "";
+      if (role === "other" && !pbr && files.length > 1) continue;
+      const isColour = role !== "normal" && (!pbr || pbr === "emissive");
+      const t = await loadPicture(f, isColour);
       if (!t) failed.push(f.name);
-      else if (role === "normal" || (role !== "colour" && isNormalMap(t))) (t.colorSpace = THREE.NoColorSpace), (out.normal = t);
+      else if (pbr) {
+        if (pbr !== "emissive") t.colorSpace = THREE.NoColorSpace;
+        out[pbr] = t;
+      } else if (role === "normal" || (role !== "colour" && isNormalMap(t))) (t.colorSpace = THREE.NoColorSpace), (out.normal = t);
       else out.colour = t;
     }
     return { out, failed };
@@ -80,7 +126,7 @@ export function texturePanel(ctx) {
     for (const [part, files] of pairs) {
       const r = await read(files);
       failed.push(...r.failed);
-      if (r.out.colour || r.out.normal) ready.push([part, r.out]);
+      if (r.out.colour || r.out.normal || r.out.roughness || r.out.metallic || r.out.orm || r.out.emissive || r.out.alpha) ready.push([part, r.out]);
     }
     if (ctx.source() !== src) return { done: 0, failed };
     if (ready.length) {
@@ -272,6 +318,46 @@ export function texturePanel(ctx) {
     else if (p.material.color) el.style.backgroundColor = `#${p.material.color.getHexString()}`;
     return el;
   }
+  function applyPresetToMaterial(p, next) {
+    const m = p.material;
+    if (!m) return;
+    if ("roughness" in m) m.roughness = next.roughness;
+    if ("metalness" in m) m.metalness = next.metalness;
+    if (m.emissive) {
+      if (next.emissive > 0.01) {
+        if (m.emissive.r + m.emissive.g + m.emissive.b < 0.05) m.emissive.setRGB(1, 1, 1);
+        m.emissiveIntensity = next.emissive;
+      } else {
+        m.emissiveIntensity = 0;
+      }
+    }
+    if (next.alphaMode === "MASK") {
+      m.alphaTest = next.alphaCutoff ?? 0.5;
+      m.transparent = false;
+      m.opacity = 1;
+    } else if (next.alphaMode === "BLEND") {
+      m.alphaTest = 0;
+      m.transparent = true;
+      m.opacity = Math.min(m.opacity ?? 0.45, 0.55);
+    } else {
+      m.alphaTest = 0;
+      m.transparent = false;
+      m.opacity = 1;
+    }
+    m.needsUpdate = true;
+    viewer.invalidateLooks?.();
+  }
+
+  function updateMaterialOverride(part, patch) {
+    const cur = part.resolved || resolveMaterialPreset(part.material, null, part.meshNames);
+    const next = { ...cur, ...patch };
+    part.resolved = next;
+    ctx.setMaterial?.(part.key, next);
+    applyPresetToMaterial(part, next);
+    ctx.changed(true);
+    show();
+  }
+
   function show() {
     if (!panel.shown) return;
     viewer.setFlash(null);
@@ -279,14 +365,19 @@ export function texturePanel(ctx) {
     const able = parts.filter((p) => p.uv).length;
     $("texCount").textContent = busy ? "Working…" : able ? `${able - bare} of ${able} done` : "";
     $("texUndo").disabled = busy || !past.length;
-    for (const id of ["texChoose", "texBlend", "texDone", "texClose"]) $(id).disabled = busy;
+    for (const id of ["texChoose", "texBlend", "texDone", "texClose", "texAutoMat", "texClassicMat"]) {
+      const el = $(id);
+      if (el) el.disabled = busy;
+    }
     const at = $("texParts").scrollTop;
     $("texParts").replaceChildren(...parts.map((p) => {
       const row = make("button", `part${p.id === chosen ? " sel" : ""}${p.bare ? " bare" : ""}`);
       row.dataset.part = p.id;
       const text = make("span", "text");
-      text.append(make("b", "", p.label), make("small", "", !p.uv ? "Can't take a picture" : p.bare ? "No picture" : hasPicture(p.material) ? p.material.map.name || "Has its picture" : "Clear"));
-      row.title = p.label;
+      const presetLabel = MATERIAL_PRESETS[p.resolved?.preset]?.label?.split(" / ")[0] || "Cloth";
+      const picDesc = !p.uv ? "No UV" : p.bare ? "No picture" : hasPicture(p.material) ? p.material.map.name || "Has picture" : "Clear";
+      text.append(make("b", "", p.label), make("small", "", `${presetLabel} · ${picDesc}`));
+      row.title = `${p.label} (${presetLabel})`;
       row.append(swatch(p), text);
       row.onclick = () => {
         chosen = chosen === p.id ? null : p.id;
@@ -305,6 +396,29 @@ export function texturePanel(ctx) {
     if (!p) return;
     $("texPickName").textContent = p.label;
     $("texFlip").disabled = busy || !hasPicture(p.material);
+    const presetSel = $("texPreset");
+    if (presetSel) {
+      if (!presetSel.options.length) {
+        for (const pr of PRESET_LIST) {
+          const opt = document.createElement("option");
+          opt.value = pr.id;
+          opt.textContent = pr.label;
+          presetSel.append(opt);
+        }
+      }
+      presetSel.value = p.resolved?.preset || "cloth";
+      presetSel.disabled = busy;
+    }
+    const setSlider = (id, valId, v, fmt = (x) => Number(x).toFixed(2)) => {
+      const s = $(id), lbl = $(valId);
+      if (s) s.value = String(v), s.disabled = busy;
+      if (lbl) lbl.textContent = fmt(v);
+    };
+    setSlider("texRough", "texRoughVal", p.resolved?.roughness ?? 0.85);
+    setSlider("texMetal", "texMetalVal", p.resolved?.metalness ?? 0.0);
+    setSlider("texSpec", "texSpecVal", p.resolved?.specular ?? 0.20);
+    setSlider("texEmis", "texEmisVal", p.resolved?.emissive ?? 0.0);
+
     const order = { colour: 0, "": 0, normal: 1, other: 2 }, seen = new Set();
     const tray = [...given].reverse().concat(around).filter((f) => !seen.has(f.name) && seen.add(f.name))
       .map((f) => ({ f, rank: order[pictureRole(f.name).role] })).sort((a, b) => a.rank - b.rank).slice(0, MOST);
@@ -337,6 +451,44 @@ export function texturePanel(ctx) {
   $("texFlip").onclick = () => chosen !== null && !busy && flip(parts[chosen]);
   $("texUndo").onclick = () => panel.undo();
   $("texClose").onclick = $("texDone").onclick = () => panel.close();
+  $("texPreset")?.addEventListener("change", (e) => {
+    if (chosen === null || busy) return;
+    const base = MATERIAL_PRESETS[e.target.value] || MATERIAL_PRESETS.cloth;
+    updateMaterialOverride(parts[chosen], {
+      preset: base.id,
+      roughness: base.roughness,
+      metalness: base.metalness,
+      specular: base.specular,
+      emissive: base.emissive,
+      alphaMode: base.alphaMode,
+      alphaCutoff: base.alphaCutoff,
+      carrier: base.carrier,
+    });
+  });
+  for (const [id, key] of [["texRough", "roughness"], ["texMetal", "metalness"], ["texSpec", "specular"], ["texEmis", "emissive"]]) {
+    $(id)?.addEventListener("input", (e) => {
+      if (chosen === null || busy) return;
+      updateMaterialOverride(parts[chosen], { [key]: parseFloat(e.target.value) });
+    });
+  }
+  $("texAutoMat")?.addEventListener("click", () => {
+    if (busy || !ctx.source()) return;
+    ctx.resetMaterials?.("auto");
+    findParts();
+    for (const p of parts) applyPresetToMaterial(p, p.resolved);
+    ctx.changed(true);
+    show();
+    ctx.status("Auto-detected material presets for all parts.", false, true);
+  });
+  $("texClassicMat")?.addEventListener("click", () => {
+    if (busy || !ctx.source()) return;
+    ctx.resetMaterials?.("cloth");
+    findParts();
+    for (const p of parts) applyPresetToMaterial(p, p.resolved);
+    ctx.changed(true);
+    show();
+    ctx.status("Reset all parts to classic matte cloth.", false, true);
+  });
 
   // Files held over a part are for that part.
   let over = null;

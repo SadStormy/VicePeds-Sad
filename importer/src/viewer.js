@@ -360,6 +360,11 @@ export class Viewer {
     return look;
   }
 
+  invalidateLooks() {
+    for (const look of this.looks.values()) look.dispose();
+    this.looks.clear();
+  }
+
   setOriginal(obj) {
     this.originalHolder.clear();
     if (obj) this.originalHolder.add(obj);

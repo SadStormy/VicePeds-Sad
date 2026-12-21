@@ -408,7 +408,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle("game", (e, what) => game(e.sender, what || {}));
 
-  settings.handle(ipcMain, findBlender);
+  settings.handle(ipcMain, findBlender, leaveNote);
 
   // Where Export saves: the last folder used, else the folder for characters (settings.cjs), else Documents.
   let lastSaveFolder = null;

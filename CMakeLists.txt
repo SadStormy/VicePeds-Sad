@@ -33,6 +33,9 @@ add_library(VicePeds SHARED
   plugin/src/style.cpp
   plugin/src/mouse.cpp
   plugin/src/search.cpp
+  plugin/src/vh_ext.cpp
+  plugin/src/jiggle.cpp
+  plugin/src/facial.cpp
   plugin/src/art.rc)
 set_target_properties(VicePeds PROPERTIES SUFFIX ".asi")
 target_include_directories(VicePeds PRIVATE "${VICEHOOK_SDK}/inc")
@@ -79,6 +82,20 @@ target_include_directories(pacetest PRIVATE plugin/src)
 target_compile_definitions(pacetest PRIVATE NOMINMAX)
 target_compile_options(pacetest PRIVATE /W4 /WX /utf-8)
 add_test(NAME pace COMMAND pacetest)
+
+# Checks the jiggle spring-pendulum physics solver, bone tags, and 56-slot budget allocator.
+add_executable(jiggletest tests/jiggletest.cpp plugin/src/jiggle.cpp)
+target_include_directories(jiggletest PRIVATE plugin/src)
+target_compile_definitions(jiggletest PRIVATE VP_UNIT_TEST NOMINMAX)
+target_compile_options(jiggletest PRIVATE /W4 /WX /utf-8)
+add_test(NAME jiggle COMMAND jiggletest)
+
+# Checks the facial animation, blinking, clamped eye gaze, lip-sync, and budget arbitration.
+add_executable(facialtest tests/facialtest.cpp plugin/src/facial.cpp)
+target_include_directories(facialtest PRIVATE plugin/src)
+target_compile_definitions(facialtest PRIVATE VP_UNIT_TEST NOMINMAX)
+target_compile_options(facialtest PRIVATE /W4 /WX /utf-8)
+add_test(NAME facial COMMAND facialtest)
 
 # mods\CustomCharacters.dll: runs the loader of mods\Custom Characters before the game starts (tools/characters/loader;
 # the program it runs is built there with cargo build --release).
