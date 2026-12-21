@@ -96,11 +96,7 @@ uint64_t* nativeCall() {
     case 0x904A2993EA9F3327ull: break;                                                                              // SET_PED_EMISSIVE_SCALE
     case 0xE2618458F20896D4ull: break;                                                                              // SET_ENTITY_ALPHA
     case 0xB88626548BB4610Bull: break;                                                                              // RESET_ENTITY_ALPHA
-    case 0x3374F13934AF2850ull:                                                                                     // GET_SCREEN_COORD_FROM_WORLD_COORD
-        if (args[2]) *reinterpret_cast<float*>(args[2]) = 0.5f;
-        if (args[3]) *reinterpret_cast<float*>(args[3]) = 0.5f;
-        give(1);
-        break;
+    case 0x3374F13934AF2850ull: give(0); break;                                                                     // GET_SCREEN_COORD_FROM_WORLD_COORD (unprojected in fakehook; preserves preview.cpp framing)
     default: break;
     }
     return ret;
