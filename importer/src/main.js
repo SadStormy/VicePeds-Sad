@@ -17,11 +17,15 @@ import { autoPhysics, PhysicsPreview } from "./physics.js";
 import { physicsPanel } from "./physicspanel.js";
 import { autoFaceMap, FacialPreview } from "./facemap.js";
 import { facePanel } from "./facepanel.js";
+import { defaultFirstPersonConfig } from "./firstperson.js";
+import { fpPanel } from "./fppanel.js";
 import { EXPORTERS } from "./exporters/index.js";
 import { settingsWindow, keepButton, remembered } from "./settings.js";
 
 const host = window.csHost || null;
 const $ = (id) => document.getElementById(id);
+
+const defaultIkConfig = () => ({ handGripOffsetMm: [0, 0, 0], handScale: 1.0, footSoleOffsetCm: 0.0 });
 
 const state = {
   src: null,
@@ -32,6 +36,8 @@ const state = {
   materials: new Map(), // material key -> PBR preset override
   faceMap: null, // blendshape & facial bone map
   facialPreview: new FacialPreview(),
+  firstPerson: defaultFirstPersonConfig(null),
+  ik: defaultIkConfig(),
   past: [], // the mapping and placed joints before each change, for Undo
   placing: false,
   target: TARGETS.male,
@@ -43,7 +49,7 @@ const state = {
   selected: null,
 };
 window.__cs = state; // for debugging from the dev tools
-state.lib = { THREE, fit, autoMap, autoPhysics, autoFaceMap, TARGETS, bakeMesh, loadFiles, describeSource, EXPORTERS, open: (...a) => openFiles(...a) };
+state.lib = { THREE, fit, autoMap, autoPhysics, autoFaceMap, defaultFirstPersonConfig, TARGETS, bakeMesh, loadFiles, describeSource, EXPORTERS, open: (...a) => openFiles(...a) };
 
 const viewer = new Viewer($("canvas"));
 viewer.setFloor(state.target.feetY);
@@ -175,7 +181,7 @@ $("loadAnim").onclick = () => showAnims(!anims.shown);
 let modeBefore = "both";
 function showAnims(on) {
   if (on === anims.shown) return;
-  if (on) setPlacing(false), textures.close(), physicsUI.close(), faceUI.close();
+  if (on) setPlacing(false), textures.close(), physicsUI.close(), faceUI.close(), fpUI.close();
   if (on && textures.shown) return;
   // The panel stands where the original model does: only the fitted one is shown while it's open.
   if (on) modeBefore = viewer.mode;
@@ -347,9 +353,13 @@ function showFix() {
   $("fixTextures").textContent = fixing ? "Fixing textures…" : src?.fixed ? "Textures & Materials ✓" : "Textures & Materials";
   $("physBtn").disabled = !src || !src.bones.length;
   $("physBtn").textContent = state.physics.length ? `Physics bones (${state.physics.length})` : "Physics bones";
-  const faceCount = (state.faceMap?.morphs?.size || 0) + (state.faceMap?.bones?.size || 0);
+  const faceCount = (state.faceMap?.arkit?.size || state.faceMap?.morphs?.size || 0) + (state.faceMap?.bones?.size || 0);
   $("faceBtn").disabled = !src || !src.meshes.length;
   $("faceBtn").textContent = faceCount ? `Face & Blendshapes (${faceCount})` : "Face & Blendshapes";
+  if ($("fpBtn")) {
+    $("fpBtn").disabled = !src || !src.meshes.length;
+    $("fpBtn").textContent = state.fitted?.firstPerson?.enabled ? "First Person & IK ✓" : "First Person & IK";
+  }
 }
 
 // Resolves to "nothing" when the .blend file had nothing to bring back.
@@ -405,6 +415,7 @@ async function fixTextures(blend) {
 $("fixTextures").onclick = () => (textures.shown ? textures.close() : textures.open());
 $("physBtn").onclick = () => (physicsUI.shown ? physicsUI.close() : physicsUI.open());
 $("faceBtn").onclick = () => (faceUI.shown ? faceUI.close() : faceUI.open());
+$("fpBtn").onclick = () => (fpUI.shown ? fpUI.close() : fpUI.open());
 $("texBlend").onclick = () => fixTextures();
 $("texBlend").classList.toggle("hidden", !host?.fixTextures);
 $("rigModel").onclick = () => {
@@ -412,6 +423,7 @@ $("rigModel").onclick = () => {
   if (textures.shown) textures.close(); // which opens the rig for a model without bones
   physicsUI.close();
   faceUI.close();
+  fpUI.close();
   rigger.open();
 };
 host?.onFixStep?.((text) => status(`${text}…`));
@@ -436,6 +448,7 @@ const rigger = rigPanel({
     showAnims(false);
     physicsUI.close();
     faceUI.close();
+    fpUI.close();
     setMotion(false);
     stopClip();
     viewer.mark(null, null);
@@ -503,6 +516,7 @@ const textures = texturePanel({
     showAnims(false);
     physicsUI.close();
     faceUI.close();
+    fpUI.close();
     modeBefore = viewer.mode;
     if (state.fitted && viewer.mode !== "fitted") $("viewMode").querySelector('[data-mode="fitted"]').click();
   },
@@ -544,6 +558,9 @@ const physicsUI = physicsPanel({
     if (state.physicsPreview) state.physicsPreview.shake(22);
     else status("Fit the model with at least one physics bone first.", true);
   },
+  setWind(on) {
+    state.physicsPreview?.setWind?.(on);
+  },
   before() {
     if (fixing) return false;
     if (rigger.shown) rigger.close();
@@ -552,6 +569,7 @@ const physicsUI = physicsPanel({
     showAnims(false);
     textures.close();
     faceUI.close();
+    fpUI.close();
     modeBefore = viewer.mode;
     if (state.fitted && viewer.mode !== "fitted") $("viewMode").querySelector('[data-mode="fitted"]').click();
   },
@@ -583,6 +601,7 @@ const faceUI = facePanel({
     showAnims(false);
     textures.close();
     physicsUI.close();
+    fpUI.close();
     modeBefore = viewer.mode;
     if (state.fitted && viewer.mode !== "fitted") $("viewMode").querySelector('[data-mode="fitted"]').click();
   },
@@ -598,12 +617,58 @@ const faceUI = facePanel({
 });
 state.faceUI = faceUI;
 
+// First Person & Hand/Foot IK panel (fppanel.js).
+const fpUI = fpPanel({
+  viewer,
+  status,
+  source: () => state.src,
+  fitted: () => state.fitted,
+  fpConfig: () => state.firstPerson,
+  setFpConfig(cfg) {
+    state.firstPerson = cfg;
+    saveExtras();
+  },
+  ikConfig: () => state.ik,
+  setIkConfig(ik) {
+    state.ik = ik;
+    saveExtras();
+  },
+  setFpPreview(on) {
+    viewer.setFirstPersonPreview(on, state.fitted);
+  },
+  before() {
+    if (fixing) return false;
+    if (rigger.shown) rigger.close();
+    if (rigger.shown) return false;
+    setPlacing(false);
+    showAnims(false);
+    textures.close();
+    physicsUI.close();
+    faceUI.close();
+    modeBefore = viewer.mode;
+    if (state.fitted && viewer.mode !== "fitted") $("viewMode").querySelector('[data-mode="fitted"]').click();
+  },
+  changed() {
+    saveExtras();
+    showFix();
+    refit(true);
+  },
+  closed() {
+    viewer.setFirstPersonPreview(false);
+    if (modeBefore !== viewer.mode) $("viewMode").querySelector(`[data-mode="${modeBefore}"]`).click();
+    viewer.frame();
+  },
+});
+state.fpUI = fpUI;
+
 // SAMELOOK: it's the same model with other bones, and goes on using its materials and textures.
 function setSource(src, sameLook) {
   rigger.forget();
   textures.forget(sameLook);
   physicsUI.forget();
   faceUI.close();
+  fpUI.forget();
+  viewer.setFirstPersonPreview(false);
   state.facialPreview.reset();
   state.physicsPreview = null;
   setMotion(false);
@@ -636,6 +701,8 @@ function setSource(src, sameLook) {
   if (!sameLook) state.materials = loadSavedMaterials(src);
   state.physics = src.bones.length ? (loadSavedPhysics(src) ?? autoPhysics(src, state.map, state.target)) : [];
   state.faceMap = loadSavedFace(src) ?? autoFaceMap(src);
+  state.firstPerson = loadSavedFirstPerson(src) ?? defaultFirstPersonConfig(src);
+  state.ik = loadSavedIk(src) ?? defaultIkConfig();
   showFix();
   state.fresh = true;
   renderSlots();
@@ -659,11 +726,21 @@ function saveExtras() {
     if (state.faceMap) {
       localStorage.setItem(`cs-face:${suf}`, JSON.stringify({
         morphs: [...state.faceMap.morphs.entries()],
+        arkit: state.faceMap.arkit ? [...state.faceMap.arkit.entries()] : [],
         bakeToBones: state.faceMap.bakeToBones,
         keepMouth: state.faceMap.keepMouth,
         calibrated: state.faceMap.calibrated,
       }));
     }
+    if (state.firstPerson) {
+      localStorage.setItem(`cs-fp:${suf}`, JSON.stringify({
+        ...state.firstPerson,
+        hiddenBoneGroups: [...(state.firstPerson.hiddenBoneGroups || [])],
+        hiddenParts: [...(state.firstPerson.hiddenParts || [])],
+        visibleParts: [...(state.firstPerson.visibleParts || [])],
+      }));
+    }
+    if (state.ik) localStorage.setItem(`cs-ik:${suf}`, JSON.stringify(state.ik));
   } catch {}
 }
 function loadSavedPhysics(src) {
@@ -697,13 +774,47 @@ function loadSavedFace(src) {
     if (!raw) return null;
     const base = autoFaceMap(src);
     const saved = JSON.parse(raw);
+    const valid = new Set(base.allMorphNames);
     if (Array.isArray(saved.morphs)) {
-      const valid = new Set(base.allMorphNames);
       base.morphs = new Map(saved.morphs.map(([k, vs]) => [k, (vs || []).filter((n) => valid.has(n))]).filter(([, vs]) => vs.length));
+    }
+    if (Array.isArray(saved.arkit) && base.arkit) {
+      base.arkit = new Map(saved.arkit.map(([k, vs]) => [k, (vs || []).filter((n) => valid.has(n))]).filter(([, vs]) => vs.length));
     }
     if (typeof saved.bakeToBones === "boolean") base.bakeToBones = saved.bakeToBones;
     if (typeof saved.keepMouth === "boolean") base.keepMouth = saved.keepMouth;
     if (saved.calibrated && typeof saved.calibrated === "object") Object.assign(base.calibrated, saved.calibrated);
+    return base;
+  } catch {
+    return null;
+  }
+}
+function loadSavedFirstPerson(src) {
+  try {
+    const raw = localStorage.getItem(`cs-fp:${extraSuffix(src)}`);
+    if (!raw) return null;
+    const base = defaultFirstPersonConfig(src);
+    const saved = JSON.parse(raw);
+    return {
+      ...base,
+      ...saved,
+      hiddenBoneGroups: new Set(Array.isArray(saved.hiddenBoneGroups) ? saved.hiddenBoneGroups : [...base.hiddenBoneGroups]),
+      hiddenParts: new Set(Array.isArray(saved.hiddenParts) ? saved.hiddenParts : [...base.hiddenParts]),
+      visibleParts: new Set(Array.isArray(saved.visibleParts) ? saved.visibleParts : [...base.visibleParts]),
+    };
+  } catch {
+    return null;
+  }
+}
+function loadSavedIk(src) {
+  try {
+    const raw = localStorage.getItem(`cs-ik:${extraSuffix(src)}`);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    const base = defaultIkConfig();
+    if (Array.isArray(saved.handGripOffsetMm) && saved.handGripOffsetMm.length === 3) base.handGripOffsetMm = saved.handGripOffsetMm.map((v) => Number(v) || 0);
+    if (Number.isFinite(saved.handScale)) base.handScale = saved.handScale;
+    if (Number.isFinite(saved.footSoleOffsetCm)) base.footSoleOffsetCm = saved.footSoleOffsetCm;
     return base;
   } catch {
     return null;
@@ -886,6 +997,7 @@ function setPlacing(on) {
     if (textures.shown) textures.close();
     if (physicsUI.shown) physicsUI.close();
     if (faceUI.shown) faceUI.close();
+    if (fpUI.shown) fpUI.close();
     setMotion(false);
     stopClip();
     if (viewer.mode === "original") $("viewMode").querySelector('[data-mode="fitted"]').click();
@@ -996,6 +1108,8 @@ function doFit() {
       physics: state.physics,
       materials: state.materials,
       facial: state.faceMap,
+      firstPerson: state.firstPerson,
+      ik: state.ik,
     });
     state.fitted = fitted;
     state.physicsPreview = state.physics.length ? new PhysicsPreview(fitted, state.physics) : null;
@@ -1020,6 +1134,8 @@ function doFit() {
   // Look at the whole model when it's new or another size; otherwise leave the camera where the user put it.
   if (state.fresh || Math.abs(viewer.size.height / before - 1) > 0.02) viewer.frame();
   state.fresh = false;
+  showFix();
+  fpUI.refresh();
   updateLabels();
   updateSteps();
   if (state.selected) select(state.selected);
@@ -1049,12 +1165,18 @@ function showOriginalSize(src) {
 // ---------- export ----------
 // The fitted character as a file's bytes, in rest pose whatever the view is playing.
 async function exportBytes(exporter) {
+  const wasFp = !!viewer.fpPreview;
+  if (wasFp) viewer.setFirstPersonPreview(false);
   setMotion(false);
   stopClip();
   state.physicsPreview?.reset();
   state.facialPreview.reset();
   restPose();
-  return exporter.export(state.fitted);
+  try {
+    return await exporter.export(state.fitted);
+  } finally {
+    if (wasFp && state.fitted) viewer.setFirstPersonPreview(true, state.fitted);
+  }
 }
 $("export").onclick = async () => {
   if (!state.fitted) return;
@@ -1346,7 +1468,7 @@ window.addEventListener("keydown", (e) => {
   if (k === "r" || (k === "Enter" && rigger.shown)) return rigger.shown ? rigger.go() : clickIf("rigModel");
   if (rigger.shown && !"?hofltx".includes(k) && !helpBox.classList.contains("open")) return k === "Escape" ? rigger.close() : undefined;
   const views = { 1: "original", 2: "both", 3: "fitted" };
-  if (k === "Escape") return helpBox.classList.contains("open") ? helpBox.classList.remove("open") : anims.shown ? showAnims(false) : textures.shown ? textures.close() : physicsUI.shown ? physicsUI.close() : faceUI.shown ? faceUI.close() : setPlacing(false);
+  if (k === "Escape") return helpBox.classList.contains("open") ? helpBox.classList.remove("open") : anims.shown ? showAnims(false) : textures.shown ? textures.close() : physicsUI.shown ? physicsUI.close() : faceUI.shown ? faceUI.close() : fpUI.shown ? fpUI.close() : setPlacing(false);
   if (k === "?" || k === "h" || (k === "/" && e.shiftKey)) return helpBox.classList.toggle("open");
   if (k === "," && !helpBox.classList.contains("open")) return settings.open();
   if (k === "o") return $("fileInput").click();
@@ -1364,6 +1486,7 @@ window.addEventListener("keydown", (e) => {
   if (k === "x") return clickIf("fixTextures");
   if (k === "p") return clickIf("physBtn");
   if (k === "v") return clickIf("faceBtn");
+  if (k === "k") return clickIf("fpBtn");
   if (k === "t") return clickIf("gameLook");
   if (k === "f") return viewer.frame();
   if (k === "e") return clickIf("export");

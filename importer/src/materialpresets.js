@@ -259,7 +259,157 @@ export function guessMaterialPreset(material, meshNames = []) {
   return "cloth";
 }
 
-// Resolves final numeric PBR + Alpha + SSS + Emissive + Cel Shading values for a material.
+export const ALPHA_IMAGE_EXT = /\.(png|webp|tga|tiff?|gif)$/i;
+export const NO_ALPHA_IMAGE_EXT = /\.(jpe?g|bmp)$/i;
+
+// True for formats that natively support an Alpha channel (e.g. .png, .webp, .tga, .tif); false for .jpg/.jpeg/.bmp.
+export function supportsAlphaFormat(filename) {
+  const s = String(filename || "").trim();
+  if (!s) return true; // embedded/unnamed textures (e.g. from GLB/PNG buffer) may carry RGBA alpha
+  if (NO_ALPHA_IMAGE_EXT.test(s)) return false;
+  return ALPHA_IMAGE_EXT.test(s);
+}
+
+// Extracts raw RGBA Uint8ClampedArray from either a browser Image/Canvas or a Node/Three DataTexture.
+function readTextureRgba(texture, targetW = 0, targetH = 0) {
+  const image = texture?.image;
+  if (!image || !image.width || !image.height) return null;
+  const w = targetW || image.width;
+  const h = targetH || image.height;
+  if (image.data && image.data.length >= image.width * image.height * 4) {
+    if (w === image.width && h === image.height) {
+      return { width: w, height: h, data: new Uint8ClampedArray(image.data.buffer, image.data.byteOffset, w * h * 4) };
+    }
+    // Nearest/bilinear software resample for headless Node tests without DOM Canvas.
+    const out = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      const sy = Math.min(image.height - 1, Math.floor((y + 0.5) * image.height / h));
+      for (let x = 0; x < w; x++) {
+        const sx = Math.min(image.width - 1, Math.floor((x + 0.5) * image.width / w));
+        const si = (sy * image.width + sx) * 4;
+        const di = (y * w + x) * 4;
+        out[di] = image.data[si];
+        out[di + 1] = image.data[si + 1];
+        out[di + 2] = image.data[si + 2];
+        out[di + 3] = image.data[si + 3];
+      }
+    }
+    return { width: w, height: h, data: out };
+  }
+  if (typeof document !== "undefined") {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.drawImage(image, 0, 0, w, h);
+    return { width: w, height: h, data: g.getImageData(0, 0, w, h).data };
+  }
+  return null;
+}
+
+function makeCanvasOrDataTexture(THREE, rgba, w, h, { name = "", colorSpace = THREE.NoColorSpace, flipY = true } = {}) {
+  let tex;
+  if (typeof document !== "undefined") {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const g = c.getContext("2d");
+    g.putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
+    tex = new THREE.CanvasTexture(c);
+  } else {
+    tex = new THREE.DataTexture(new Uint8Array(rgba), w, h, THREE.RGBAFormat);
+  }
+  tex.name = name;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = colorSpace;
+  tex.flipY = flipY;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Inspects whether a texture carries real transparency in its Alpha channel (and whether its filename format supports alpha).
+export function inspectImageAlpha(texture, filename = "") {
+  const name = filename || texture?.name || "";
+  const supportsFormat = supportsAlphaFormat(name);
+  if (!texture?.image?.width) return { supportsFormat, hasAlpha: false, minAlpha: 255 };
+  if (!supportsFormat) return { supportsFormat: false, hasAlpha: false, minAlpha: 255 };
+  const sampleW = Math.min(256, texture.image.width);
+  const sampleH = Math.min(256, texture.image.height);
+  const px = readTextureRgba(texture, sampleW, sampleH);
+  if (!px) return { supportsFormat, hasAlpha: false, minAlpha: 255 };
+  let minAlpha = 255;
+  for (let i = 3; i < px.data.length; i += 4) {
+    if (px.data[i] < minAlpha) minAlpha = px.data[i];
+  }
+  return { supportsFormat, hasAlpha: minAlpha < 250, minAlpha };
+}
+
+// Packs separate Roughness, Metallic, and optional AO textures into a single glTF 2.0 ORM texture
+// (R = AO, G = Roughness, B = Metallic, A = 255) so GLTFExporter & atlas.py preserve both maps losslessly.
+export function packOrmTexture(THREE, { roughTex = null, metalTex = null, aoTex = null, invertRoughness = false, roughFallback = 1.0, metalFallback = 0.0 } = {}) {
+  const ref = roughTex || metalTex || aoTex;
+  if (!ref?.image?.width) return null;
+  const w = Math.min(2048, Math.max(roughTex?.image?.width || 0, metalTex?.image?.width || 0, aoTex?.image?.width || 0));
+  const h = Math.min(2048, Math.max(roughTex?.image?.height || 0, metalTex?.image?.height || 0, aoTex?.image?.height || 0));
+  const rPx = roughTex ? readTextureRgba(roughTex, w, h) : null;
+  const mPx = metalTex ? readTextureRgba(metalTex, w, h) : null;
+  const aPx = aoTex ? readTextureRgba(aoTex, w, h) : null;
+  if (!rPx && !mPx && !aPx) return null;
+  const out = new Uint8ClampedArray(w * h * 4);
+  const defR = Math.round(clamp01(roughFallback, 1.0) * 255);
+  const defM = Math.round(clamp01(metalFallback, 0.0) * 255);
+  const isSharedOrm = !!(roughTex && metalTex && roughTex === metalTex);
+  for (let i = 0; i < w * h * 4; i += 4) {
+    const ao = aPx ? aPx.data[i] : (isSharedOrm && rPx ? rPx.data[i] : 255);
+    let rough = rPx ? rPx.data[i + 1] : defR;
+    if (invertRoughness) rough = 255 - rough;
+    // Separate monochrome metallic maps store value in R/G/B; packed ORM stores metallic in B.
+    const metal = mPx ? (isSharedOrm ? mPx.data[i + 2] : mPx.data[i + 2]) : defM;
+    out[i] = ao;
+    out[i + 1] = rough;
+    out[i + 2] = metal;
+    out[i + 3] = 255;
+  }
+  return makeCanvasOrDataTexture(THREE, out, w, h, {
+    name: "packed_orm.png",
+    colorSpace: THREE.NoColorSpace,
+    flipY: ref.flipY ?? true,
+  });
+}
+
+// Composites a standalone Alpha texture (from its PNG alpha channel, or grayscale luma when alphaFromLuma=true)
+// into Base Color RGBA so GLTFExporter & atlas.py preserve transparency losslessly (glTF drops material.alphaMap).
+export function compositeAlphaIntoBaseColor(THREE, { colourTex = null, alphaTex = null, baseColor = [1, 1, 1], alphaFromLuma = false, invertAlpha = false } = {}) {
+  if (!alphaTex?.image?.width) return colourTex;
+  const w = Math.min(2048, Math.max(colourTex?.image?.width || 0, alphaTex.image.width));
+  const h = Math.min(2048, Math.max(colourTex?.image?.height || 0, alphaTex.image.height));
+  const cPx = colourTex ? readTextureRgba(colourTex, w, h) : null;
+  const aPx = readTextureRgba(alphaTex, w, h);
+  if (!aPx) return colourTex;
+  const alphaInfo = inspectImageAlpha(alphaTex);
+  const useAlphaChannel = !alphaFromLuma && alphaInfo.hasAlpha;
+  const br = Math.round(clamp01(baseColor[0], 1) * 255);
+  const bg = Math.round(clamp01(baseColor[1], 1) * 255);
+  const bb = Math.round(clamp01(baseColor[2], 1) * 255);
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h * 4; i += 4) {
+    out[i] = cPx ? cPx.data[i] : br;
+    out[i + 1] = cPx ? cPx.data[i + 1] : bg;
+    out[i + 2] = cPx ? cPx.data[i + 2] : bb;
+    let a = useAlphaChannel
+      ? aPx.data[i + 3]
+      : Math.round(0.2126 * aPx.data[i] + 0.7152 * aPx.data[i + 1] + 0.0722 * aPx.data[i + 2]);
+    if (invertAlpha) a = 255 - a;
+    out[i + 3] = a;
+  }
+  return makeCanvasOrDataTexture(THREE, out, w, h, {
+    name: (colourTex?.name || "basecolor_alpha").replace(/\.[^.]+$/, "") + "_rgba.png",
+    colorSpace: THREE.SRGBColorSpace,
+    flipY: (colourTex ?? alphaTex).flipY ?? true,
+  });
+}
+
+// Resolves final numeric PBR + Alpha + SSS + Emissive + Cel Shading + Image Map flags for a material.
 export function resolveMaterialPreset(material, override, meshNames = []) {
   const id = (override?.preset && MATERIAL_PRESETS[override.preset]) ? override.preset : guessMaterialPreset(material, meshNames);
   const base = MATERIAL_PRESETS[id] || MATERIAL_PRESETS.cloth;
@@ -289,6 +439,9 @@ export function resolveMaterialPreset(material, override, meshNames = []) {
     celShadowTint: clampRgb(override?.celShadowTint, vrmShade),
     celRim: Number.isFinite(override?.celRim) ? Math.max(0, Math.min(1.5, override.celRim)) : base.celRim,
     celOutline: Number.isFinite(override?.celOutline) ? Math.max(0, Math.min(1.5, override.celOutline)) : base.celOutline,
+    invertRoughness: !!override?.invertRoughness,
+    invertAlpha: !!override?.invertAlpha,
+    alphaFromLuma: !!override?.alphaFromLuma,
     carrier: base.carrier,
   };
 }

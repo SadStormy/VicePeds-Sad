@@ -23,19 +23,31 @@ int g_passed = 0;
 }  // namespace
 
 int main() {
-    // 1. JSON profile parser for custom ped hex key + story slot key.
+    // 1. JSON profile parser for custom ped hex key (all 19 GTA VI facial bones + arkitCount=52) + story slot key.
     const std::string json = R"({
         "0123456789abcdef": {
             "hasFacial": true,
+            "arkitCount": 52,
             "jaw": "FB_Jaw",
+            "chin": "BM_Chin",
             "eyeL": "FB_L_Eyeball",
             "eyeR": "FB_R_Eyeball",
             "lidL": "FB_Retargeting_L_EyeLid",
             "lidR": "FB_Retargeting_R_EyeLid",
             "browL": "FB_Retargeting_L_EyebrowInner",
             "browR": "FB_Retargeting_R_EyebrowInner",
+            "browOutL": "FB_Retargeting_L_EyebrowOuter",
+            "browOutR": "FB_Retargeting_R_EyebrowOuter",
+            "lipUpper": "FB_Retargeting_C_LipUpper",
+            "lipUpperL": "FB_Retargeting_L_LipUpper",
+            "lipUpperR": "FB_Retargeting_R_LipUpper",
+            "lipLower": "FB_Retargeting_C_LipLower",
             "lipCornerL": "FB_Retargeting_L_LipLower",
             "lipCornerR": "FB_Retargeting_R_LipLower",
+            "cheekL": "FB_Retargeting_L_Cheek",
+            "cheekR": "FB_Retargeting_R_Cheek",
+            "nose": "FB_Retargeting_NoseTip",
+            "tongue": "FB_Tongue_Root",
             "jawMaxDeg": 24.0,
             "eyeMaxH": 22.0,
             "eyeMaxV": 15.0,
@@ -51,61 +63,78 @@ int main() {
     auto profiles = facial::parseProfilesJson(json);
     CHECK(profiles.size() == 2);
     CHECK(profiles[0].modelKey == 0x0123456789abcdefULL);
+    CHECK(profiles[0].arkitCount == 52);
     CHECK(profiles[0].jawTag == vh_ext::boneTagOf("FB_Jaw"));
+    CHECK(profiles[0].chinTag == vh_ext::boneTagOf("BM_Chin"));
     CHECK(profiles[0].eyeLTag == vh_ext::boneTagOf("FB_L_Eyeball"));
     CHECK(profiles[0].lidLTag == vh_ext::boneTagOf("FB_Retargeting_L_EyeLid"));
+    CHECK(profiles[0].browOutLTag == vh_ext::boneTagOf("FB_Retargeting_L_EyebrowOuter"));
+    CHECK(profiles[0].lipUpperTag == vh_ext::boneTagOf("FB_Retargeting_C_LipUpper"));
+    CHECK(profiles[0].cheekLTag == vh_ext::boneTagOf("FB_Retargeting_L_Cheek"));
+    CHECK(profiles[0].noseTag == vh_ext::boneTagOf("FB_Retargeting_NoseTip"));
+    CHECK(profiles[0].tongueTag == vh_ext::boneTagOf("FB_Tongue_Root"));
     CHECK(std::fabs(profiles[0].jawMaxDeg - 24.0f) < 1e-3f);
     CHECK(profiles[1].key == "lucia" && profiles[1].modelKey == 0);
 
-    // 2. Blink triggers cleanly within 6.5s and returns to 0 after ~140ms.
+    // 2. Blink triggers cleanly within 6.5s and returns to 0 after ~140ms, populating ARKit eyeBlinkLeft/Right.
     facial::PedFaceState st;
     st.reset(12345u);
     facial::PedFaceInput in{};
     float maxBlink = 0.0f;
+    float maxArkitBlink = 0.0f;
     for (int i = 0; i < 650; ++i) {
         auto out = st.step(profiles[0], in, 1.0f / 60.0f);
         if (out.lidLCloseDeg > maxBlink) maxBlink = out.lidLCloseDeg;
+        if (out.arkit.w[facial::AK_EyeBlinkLeft] > maxArkitBlink) maxArkitBlink = out.arkit.w[facial::AK_EyeBlinkLeft];
     }
     CHECK(maxBlink > 20.0f);
     CHECK(maxBlink <= 29.0f);
+    CHECK(maxArkitBlink > 0.7f && maxArkitBlink <= 1.01f);
 
-    // 3. Eye gaze clamps strictly within [-eyeMaxH, +eyeMaxH] and [-eyeMaxV, +eyeMaxV].
+    // 3. Eye gaze clamps strictly within [-eyeMaxH, +eyeMaxH] and [-eyeMaxV, +eyeMaxV] and drives ARKit eyeLook*.
     in.gazeYawDeg = 85.0f;
     in.gazePitchDeg = -60.0f;
     facial::PedFaceOutput gazeOut{};
     for (int i = 0; i < 60; ++i) gazeOut = st.step(profiles[0], in, 1.0f / 60.0f);
     CHECK(gazeOut.eyeYawDeg > 15.0f && gazeOut.eyeYawDeg <= profiles[0].eyeMaxH + 1e-3f);
     CHECK(gazeOut.eyePitchDeg < -10.0f && gazeOut.eyePitchDeg >= -profiles[0].eyeMaxV - 1e-3f);
+    CHECK(gazeOut.arkit.w[facial::AK_EyeLookDownLeft] > 0.5f &&
+          gazeOut.arkit.w[facial::AK_EyeLookInLeft] > 0.5f &&
+          gazeOut.arkit.w[facial::AK_EyeLookOutRight] > 0.5f);
 
-    // 4. Lip-sync opens jaw while speaking and decays smoothly back to 0 when speech stops.
+    // 4. Multi-phoneme ARKit lip-sync opens jaw + drives mouthFunnel/Pucker/Stretch and decays cleanly.
     in.gazeYawDeg = 0.0f;
     in.gazePitchDeg = 0.0f;
     in.speaking = true;
     float peakJaw = 0.0f;
+    float peakFunnel = 0.0f;
     for (int i = 0; i < 90; ++i) {
         auto out = st.step(profiles[0], in, 1.0f / 60.0f);
         if (out.jawPitchDeg > peakJaw) peakJaw = out.jawPitchDeg;
+        if (out.arkit.w[facial::AK_MouthFunnel] > peakFunnel) peakFunnel = out.arkit.w[facial::AK_MouthFunnel];
     }
     CHECK(peakJaw > 8.0f && peakJaw <= profiles[0].jawMaxDeg + 1e-3f);
+    CHECK(peakFunnel > 0.05f);
     in.speaking = false;
     facial::PedFaceOutput afterSpeech{};
     for (int i = 0; i < 60; ++i) afterSpeech = st.step(profiles[0], in, 1.0f / 60.0f);
     CHECK(afterSpeech.jawPitchDeg < 0.25f);
 
-    // 5. Mood override (Happy smiles + raises lip corners; Angry furrows brows; Dead closes eyes).
+    // 5. ARKit FACS Mood overrides: Happy (AU12+AU6 smile+cheek), Angry (AU4+AU9 brow+nose), Dead (eyes shut).
     in.forcedMood = facial::Mood::Happy;
     facial::PedFaceOutput happyOut{};
     for (int i = 0; i < 60; ++i) happyOut = st.step(profiles[0], in, 1.0f / 60.0f);
-    CHECK(happyOut.lipSmileDeg > 8.0f);
+    CHECK(happyOut.lipSmileDeg > 8.0f && happyOut.arkit.w[facial::AK_CheekSquintLeft] > 0.3f && happyOut.cheekLiftDeg < -1.0f);
 
     in.forcedMood = facial::Mood::Angry;
     facial::PedFaceOutput angryOut{};
     for (int i = 0; i < 60; ++i) angryOut = st.step(profiles[0], in, 1.0f / 60.0f);
-    CHECK(angryOut.browPitchDeg > 5.0f);
+    CHECK(angryOut.browPitchDeg > 5.0f && angryOut.arkit.w[facial::AK_NoseSneerLeft] > 0.25f && angryOut.noseSneerDeg < -1.0f);
 
     in.dead = true;
     auto deadOut = st.step(profiles[0], in, 1.0f / 60.0f);
     CHECK(deadOut.lidLCloseDeg > 25.0f);
+    CHECK(facial::AK_Count == 52);
 
     // 6. Shared bone_budget arbitration: PlayerJiggle > PlayerFacial > NpcFacial > NpcJiggle under 56-slot cap.
     bone_budget::Allocator alloc;

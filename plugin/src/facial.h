@@ -1,6 +1,7 @@
-// Runtime facial animation, eye gaze/blink, lip-sync, and expression driver for custom peds.
-// Drives GTA VI facial bones (FB_Jaw, FB_L/R_Eyeball, FB_Retargeting_*_EyeLid, Eyebrow, LipLower)
-// via ViceHook pedBoneRotationSet through the shared bone_budget::Allocator.
+// Runtime ARKit 52 FACS facial animation, eye gaze/blink, multi-phoneme lip-sync, and expression driver.
+// Evaluates all 52 canonical Apple ARKit FACS weights every frame and projects them onto all 19 verified
+// GTA VI facial bones (FB_Jaw, BM_Chin, FB_L/R_Eyeball, FB_Retargeting_*_EyeLid, EyebrowInner/Outer,
+// LipUpper/Lower, Cheek, NoseTip, FB_Tongue_Root) via ViceHook pedBoneRotationSet & bone_budget::Allocator.
 #pragma once
 
 #include <cstdint>
@@ -22,19 +23,93 @@ enum class Mood : int {
     Pain = 7,
 };
 
+// Canonical Apple ARKit 52 FACS blendshape indices.
+enum ArkitId : int {
+    AK_BrowDownLeft = 0,
+    AK_BrowDownRight,
+    AK_BrowInnerUp,
+    AK_BrowOuterUpLeft,
+    AK_BrowOuterUpRight,
+    AK_EyeBlinkLeft,
+    AK_EyeBlinkRight,
+    AK_EyeLookDownLeft,
+    AK_EyeLookDownRight,
+    AK_EyeLookInLeft,
+    AK_EyeLookInRight,
+    AK_EyeLookOutLeft,
+    AK_EyeLookOutRight,
+    AK_EyeLookUpLeft,
+    AK_EyeLookUpRight,
+    AK_EyeSquintLeft,
+    AK_EyeSquintRight,
+    AK_EyeWideLeft,
+    AK_EyeWideRight,
+    AK_JawForward,
+    AK_JawLeft,
+    AK_JawOpen,
+    AK_JawRight,
+    AK_MouthClose,
+    AK_MouthFunnel,
+    AK_MouthPucker,
+    AK_MouthLeft,
+    AK_MouthRight,
+    AK_MouthSmileLeft,
+    AK_MouthSmileRight,
+    AK_MouthFrownLeft,
+    AK_MouthFrownRight,
+    AK_MouthDimpleLeft,
+    AK_MouthDimpleRight,
+    AK_MouthStretchLeft,
+    AK_MouthStretchRight,
+    AK_MouthRollLower,
+    AK_MouthRollUpper,
+    AK_MouthShrugLower,
+    AK_MouthShrugUpper,
+    AK_MouthPressLeft,
+    AK_MouthPressRight,
+    AK_MouthLowerDownLeft,
+    AK_MouthLowerDownRight,
+    AK_MouthUpperUpLeft,
+    AK_MouthUpperUpRight,
+    AK_CheekPuff,
+    AK_CheekSquintLeft,
+    AK_CheekSquintRight,
+    AK_NoseSneerLeft,
+    AK_NoseSneerRight,
+    AK_TongueOut,
+    AK_Count = 52
+};
+
+struct Arkit52Weights {
+    float w[AK_Count]{};
+};
+
 struct FaceProfile {
     std::string key;       // "jason", "lucia", or 16-hex custom ped key
     uint64_t modelKey = 0; // non-zero for custom characters
     bool hasFacial = false;
+    int arkitCount = 0;    // 0..52 ARKit shapes detected during import
+    // 19 verified GTA VI facial bone tags
     int jawTag = 0;
+    int chinTag = 0;
     int eyeLTag = 0;
     int eyeRTag = 0;
     int lidLTag = 0;
     int lidRTag = 0;
     int browLTag = 0;
     int browRTag = 0;
-    int lipLTag = 0;
-    int lipRTag = 0;
+    int browOutLTag = 0;
+    int browOutRTag = 0;
+    int lipUpperTag = 0;
+    int lipUpperLTag = 0;
+    int lipUpperRTag = 0;
+    int lipLowerTag = 0;
+    int lipLTag = 0;       // lipCornerL
+    int lipRTag = 0;       // lipCornerR
+    int cheekLTag = 0;
+    int cheekRTag = 0;
+    int noseTag = 0;
+    int tongueTag = 0;
     float jawMaxDeg = 22.0f;
     float eyeMaxH = 22.0f;
     float eyeMaxV = 15.0f;
@@ -48,6 +123,7 @@ struct PedFaceInput {
     bool shooting = false;
     bool ragdoll = false;
     bool dead = false;
+    bool firstPerson = false;
     float speed = 0.0f;
     float gazeYawDeg = 0.0f;
     float gazePitchDeg = 0.0f;
@@ -55,16 +131,28 @@ struct PedFaceInput {
 };
 
 struct PedFaceOutput {
+    Arkit52Weights arkit{};
     float jawPitchDeg = 0.0f;
+    float jawYawDeg = 0.0f;
     float jawRollDeg = 0.0f;
+    float chinPitchDeg = 0.0f;
     float lidLCloseDeg = 0.0f;
     float lidRCloseDeg = 0.0f;
     float eyeYawDeg = 0.0f;
     float eyePitchDeg = 0.0f;
     float browPitchDeg = 0.0f;
     float browRollDeg = 0.0f;
+    float browOutPitchDeg = 0.0f;
+    float lipUpperPitchDeg = 0.0f;
+    float lipUpperLPitchDeg = 0.0f;
+    float lipUpperRPitchDeg = 0.0f;
+    float lipLowerPitchDeg = 0.0f;
     float lipSmileDeg = 0.0f;
     float lipSpreadDeg = 0.0f;
+    float cheekLiftDeg = 0.0f;
+    float cheekPuffDeg = 0.0f;
+    float noseSneerDeg = 0.0f;
+    float tongueOutDeg = 0.0f;
 };
 
 struct PedFaceState {
@@ -103,7 +191,7 @@ void setMode(int mode);  // 0 = Off, 1 = Player only, 2 = Player & NPCs
 int mode();
 void setMoodOverride(Mood m);
 Mood moodOverride();
-void tick(Ped player, const std::vector<Ped>& npcs, float dt, bone_budget::Allocator& budget);
+void tick(Ped player, const std::vector<Ped>& npcs, float dt, bone_budget::Allocator& budget, bool firstPerson = false);
 void clearAll();
 #endif
 

@@ -193,11 +193,30 @@ function alike(a, b) {
   return score;
 }
 
+// Classify extra PBR map roles without changing pictureRole's existing "colour"|"normal"|"other"|"" contract.
+const EXTRA_PBR = [
+  ["orm", /^(orm|arm|rma|mra|metallicroughness|metalrough|roughmetal|comp)$/],
+  ["roughness", /^(rough(ness)?|gloss(iness)?|smooth(ness)?)$/],
+  ["metallic", /^(metal(lic|ness)?|spec(ular)?)$/],
+  ["emissive", /^(emis(sion|sive|sv)|glow|selfillum|illum)$/],
+  ["alpha", /^(opacity|alpha|transp(arency)?|mask|cutout)$/],
+];
+function extraPbrRole(name) {
+  const words = stem(name.split(/[\\/]/).pop()).replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (words.some((w) => /^metal(lic|ness)?$/.test(w)) && words.some((w) => /^rough(ness)?$/.test(w))) return "orm";
+  for (const [r, re] of EXTRA_PBR) if (words.some((w) => re.test(w))) return r;
+  return "";
+}
+
 // Which picture belongs to which part of the model. PARTS: [{ id, names, bare }], NAMES being everything the part is
 // known by, BARE when it has no picture yet. SURE: only what the names say; otherwise what is left over is paired up
-// when there's just one way. Returns { parts: Map id -> { colour, normal }, left: the colour pictures nobody got }.
+// when there's just one way. Returns { parts: Map id -> { colour, normal, roughness?, metallic?, orm?, alpha?, emissive? }, left }.
 export function matchPictures(files, parts, sure) {
-  const all = files.filter((f) => PICTURE.test(f.name)).map((f) => ({ f, role: pictureRole(f.name).role, words: wordsOf(stem(f.name)) }));
+  const all = files.filter((f) => PICTURE.test(f.name)).map((f) => {
+    const pr = pictureRole(f.name);
+    const pbr = pr.role === "other" ? extraPbrRole(f.name) : "";
+    return { f, role: pr.role, pbr, words: wordsOf(stem(f.name)) };
+  });
   const known = parts.map((p) => ({ p, names: p.names.filter(Boolean).map((n) => wordsOf(stem(String(n)))) }));
   // Words that everything has in common ("hero" in hero_body, hero_head) say nothing.
   const strip = (lists) => {
@@ -207,6 +226,13 @@ export function matchPictures(files, parts, sure) {
   const lessF = strip(all.map((x) => x.words).filter((l) => l.length)), lessP = strip(known.map((k) => k.names.flat()).filter((l) => l.length));
   const score = (k, x) => Math.max(0, ...k.names.map((n, i) => (alike(n, x.words) === 100 ? 100 : alike(lessP(n), lessF(x.words))) * (i ? 0.97 : 1)));
   const colours = all.filter((x) => x.role === "colour" || x.role === ""), normals = all.filter((x) => x.role === "normal");
+  const byPbr = {
+    roughness: all.filter((x) => x.pbr === "roughness"),
+    metallic: all.filter((x) => x.pbr === "metallic"),
+    orm: all.filter((x) => x.pbr === "orm"),
+    alpha: all.filter((x) => x.pbr === "alpha"),
+    emissive: all.filter((x) => x.pbr === "emissive"),
+  };
   const pick = (k, list) => {
     const ranked = list.map((x) => ({ x, s: score(k, x) + (x.role ? 1 : 0) })).filter((r) => r.s > 35).sort((a, b) => b.s - a.s);
     if (!ranked.length) return null;
@@ -216,9 +242,15 @@ export function matchPictures(files, parts, sure) {
   const out = new Map(), used = new Set();
   for (const k of known) {
     const colour = pick(k, colours);
-    const normal = (colour && normals.find((n) => n.words.join() === colour.words.join())) || pick(k, normals);
-    if (!colour && !normal) continue;
-    out.set(k.p.id, { colour: colour?.f || null, normal: normal?.f || null });
+    const mate = (list) => (colour && list.find((n) => n.words.join() === colour.words.join())) || pick(k, list);
+    const normal = mate(normals);
+    const extras = {};
+    for (const key of ["roughness", "metallic", "orm", "alpha", "emissive"]) {
+      const hit = mate(byPbr[key]);
+      if (hit) extras[key] = hit.f;
+    }
+    if (!colour && !normal && !Object.keys(extras).length) continue;
+    out.set(k.p.id, { colour: colour?.f || null, normal: normal?.f || null, ...extras });
     if (colour) used.add(colour.f);
   }
   let left = colours.filter((x) => !used.has(x.f));
@@ -226,7 +258,10 @@ export function matchPictures(files, parts, sure) {
     const open = parts.filter((p) => !out.get(p.id)?.colour && (p.bare || parts.length === 1));
     // The last picture for the last part, or one picture for a model that has none at all.
     if (open.length === 1 || (!out.size && open.length === parts.filter((p) => p.bare).length && open.length)) {
-      for (const p of open) out.set(p.id, { colour: left[0].f, normal: out.get(p.id)?.normal || (normals.length === 1 ? normals[0].f : null) });
+      for (const p of open) {
+        const cur = out.get(p.id) || {};
+        out.set(p.id, { ...cur, colour: left[0].f, normal: cur.normal || (normals.length === 1 ? normals[0].f : null) });
+      }
       left = [];
     }
   }
@@ -299,6 +334,22 @@ export async function makeMaterials(names, mtl, files, load, missing) {
     if (!m.normalMap && d.maps.bump) {
       const bump = await texture(d.maps.bump, false);
       if (bump) m[isNormalMap(bump) ? "normalMap" : "bumpMap"] = bump;
+    }
+    if (d.maps.rough) {
+      m.roughnessMap = await texture(d.maps.rough, false);
+      if (m.roughnessMap) m.roughness = 1;
+    }
+    if (d.maps.metal) {
+      m.metalnessMap = await texture(d.maps.metal, false);
+      if (m.metalnessMap) m.metalness = 1;
+    }
+    if (d.maps.glow) {
+      m.emissiveMap = await texture(d.maps.glow, true);
+      if (m.emissiveMap) m.emissive.setRGB(1, 1, 1);
+    }
+    if (d.maps.alpha) {
+      m.alphaMap = await texture(d.maps.alpha, false);
+      if (m.alphaMap) m.alphaTest = 0.5;
     }
     // Fully see-through is how some programs write "solid".
     if (d.opacity > 0.001 && d.opacity < 0.99) (m.transparent = true), (m.opacity = d.opacity);

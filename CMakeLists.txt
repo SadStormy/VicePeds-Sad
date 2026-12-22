@@ -48,6 +48,8 @@ add_library(VicePeds SHARED
   plugin/src/vh_ext.cpp
   plugin/src/jiggle.cpp
   plugin/src/facial.cpp
+  plugin/src/ik.cpp
+  plugin/src/firstperson.cpp
   plugin/src/cel_bridge.cpp
   celshading/src/cel_params.cpp
   plugin/src/art.rc)
@@ -97,19 +99,26 @@ target_compile_definitions(pacetest PRIVATE NOMINMAX)
 target_compile_options(pacetest PRIVATE /W4 /WX /utf-8)
 add_test(NAME pace COMMAND pacetest)
 
-# Checks the jiggle spring-pendulum physics solver, bone tags, and 56-slot budget allocator.
+# Checks the jiggle spring-pendulum physics solver, bone tags, unlimited bone LOD multiplexing, and sleep culling.
 add_executable(jiggletest tests/jiggletest.cpp plugin/src/jiggle.cpp)
 target_include_directories(jiggletest PRIVATE plugin/src)
 target_compile_definitions(jiggletest PRIVATE VP_UNIT_TEST NOMINMAX)
 target_compile_options(jiggletest PRIVATE /W4 /WX /utf-8)
 add_test(NAME jiggle COMMAND jiggletest)
 
-# Checks the facial animation, blinking, clamped eye gaze, lip-sync, and budget arbitration.
+# Checks the ARKit 52 FACS facial animation, blinking, clamped eye gaze, lip-sync, and 19-bone budget arbitration.
 add_executable(facialtest tests/facialtest.cpp plugin/src/facial.cpp)
 target_include_directories(facialtest PRIVATE plugin/src)
 target_compile_definitions(facialtest PRIVATE VP_UNIT_TEST NOMINMAX)
 target_compile_options(facialtest PRIVATE /W4 /WX /utf-8)
 add_test(NAME facial COMMAND facialtest)
+
+# Checks First-Person profile JSON parsing and eye-height / near-clip camera evaluation.
+add_executable(fptest tests/fptest.cpp plugin/src/firstperson.cpp)
+target_include_directories(fptest PRIVATE plugin/src)
+target_compile_definitions(fptest PRIVATE VP_UNIT_TEST NOMINMAX)
+target_compile_options(fptest PRIVATE /W4 /WX /utf-8)
+add_test(NAME firstperson COMMAND fptest)
 
 # Checks ViceCel Core presets, INI roundtrip, Alpha/SSS/Emissive/Cel materials.json parser, ped projection, CB packer, and API gate.
 add_executable(celtest tests/celtest.cpp celshading/src/cel_params.cpp)

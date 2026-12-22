@@ -19,7 +19,7 @@ use vicerpf_core::hash::{joaat, name64};
 use vicerpf_core::rpf::Archive;
 use vicerpf_core::write::{self, Change};
 
-const VERSION: &str = "1.3.0";
+const VERSION: &str = "1.4.0";
 pub const LIKE: &str = "cs_lance_the_dancer"; // whose place in the lists a new person's is a copy of, and whose outfit
 pub const LIKE_WOMAN: &str = "cs_alicia"; // a woman's: one of the 906 on ambient_femalebody, Lucia's skeleton
 const LIKE_OUTFIT: u32 = 0x56E2_1FF9;
@@ -153,7 +153,14 @@ fn build(exe: &Exe, at: &Place, list: &[Character], to: &Path) -> Result<()> {
     for c in list { psin::add_outfits(&mut outfits, &c.ped(), LIKE, LIKE_OUTFIT, c.outfit_id())? }
     psin::finish(&mut outfits)?;
     let people = psin::new_people(&people, &list.iter().map(|c| (c.ped(), c.body_name(), c.like_person())).collect::<Vec<_>>())?;
-    let pieces = psin::pieces(&cat(exe, &game, "packs/base/models/metapeds_player.zmt")?, &list.iter().map(|c| (c.piece(), c.like_piece())).collect::<Vec<_>>())?;
+    let mut piece_list: Vec<(String, &str)> = Vec::new();
+    for c in list {
+        piece_list.push((c.piece(), c.like_piece()));
+        if c.fphead.is_some() {
+            piece_list.push((c.fphead_piece(), c.like_piece()));
+        }
+    }
+    let pieces = psin::pieces(&cat(exe, &game, "packs/base/models/metapeds_player.zmt")?, &piece_list)?;
     let images = psin::images_with_shine(
         &cat(exe, &game, "packs/base/models/metaped_textures_g.zmt")?,
         COLOUR,
@@ -168,7 +175,14 @@ fn build(exe: &Exe, at: &Place, list: &[Character], to: &Path) -> Result<()> {
     let (mut core_text, mut files_text) = (text(core)?, text(files)?);
     let ours = |c: &Character, what: &str| format!("data/csw/csw_{}_{what}.rpf", c.id);
     let rpf = |c: &Character, what: &str| (format!("common:/{}", ours(c, what)), "");
-    let archives: Vec<_> = list.iter().map(|c| rpf(c, "outfit")).chain(list.iter().flat_map(|c| [rpf(c, "model"), rpf(c, "body")])).collect();
+    let mut archives: Vec<_> = list.iter().map(|c| rpf(c, "outfit")).collect();
+    for c in list {
+        archives.push(rpf(c, "model"));
+        if c.fphead.is_some() {
+            archives.push(rpf(c, "fphead"));
+        }
+        archives.push(rpf(c, "body"));
+    }
     insert(&mut core_text, "platform:/packs/base/data/character_kits_streamed.rpf", &archives)?;
     let (was, is) = ("<filename>$(target)/packs/base/data/kitped_definitions</filename>", "<filename>common:/data/csw/csw_kitped</filename>");
     ensure!(files_text.matches(was).count() == 1, "another mod already replaces the game's outfit list");
@@ -180,7 +194,14 @@ fn build(exe: &Exe, at: &Place, list: &[Character], to: &Path) -> Result<()> {
     let mut new: Vec<(String, Vec<u8>)> = vec![(core.into(), core_text.into_bytes()), (files.into(), files_text.into_bytes()),
         ("data/csw/csw_kitped.zmt".into(), outfits), ("data/csw/csw_metapeds.zmt".into(), people),
         ("data/csw/csw_models.zmt".into(), pieces), ("data/csw/csw_images.zmt".into(), images)];
-    for c in list { for (what, d) in [("outfit", &c.outfit), ("model", &c.model), ("body", &c.body)] { new.push((ours(c, what), d.clone())) } }
+    for c in list {
+        for (what, d) in [("outfit", &c.outfit), ("model", &c.model), ("body", &c.body)] {
+            new.push((ours(c, what), d.clone()));
+        }
+        if let Some(fph) = &c.fphead {
+            new.push((ours(c, "fphead"), fph.clone()));
+        }
+    }
     let changes = new.iter().map(|(name, d)| {
         let (h, ty, hash32) = write::naming(exe, name);
         Change { virt: None, name: h, hash32, ty, bytes: d.clone(), raw: ty == Some(0) }
@@ -301,11 +322,16 @@ fn summarize_materials(obj: &serde_json::Map<String, Value>) -> Value {
 }
 
 /// What the menu reads: a line per character (key, height, name, file), and one per file left out ("!", file, why).
-/// Also writes loader\physics.json, loader\facial.json, and loader\materials.json for VicePeds.asi & ViceCel.asi.
+/// Also writes loader\physics.json, loader\facial.json, loader\materials.json, and loader\firstperson.json for VicePeds.asi & ViceCel.asi.
 fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &str) -> Result<()> {
     let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
     let mut s = String::new();
-    let (mut phys, mut face, mut mats) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
+    let (mut phys, mut face, mut mats, mut fp) = (
+        serde_json::Map::new(),
+        serde_json::Map::new(),
+        serde_json::Map::new(),
+        serde_json::Map::new(),
+    );
     for c in list {
         let key = format!("{:016x}", name64(&c.ped()));
         writeln!(s, "{key}\t{:.2}\t{}\t{}\t{}\t{}\t{}", c.height, clean(&c.name), clean(&c.file), if c.female { "female" } else { "male" }, c.ped(), if c.source { "source" } else { "" })?;
@@ -316,7 +342,14 @@ fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &
             face.insert(key.clone(), c.facial.clone());
         }
         if let Some(obj) = c.materials.as_object() {
-            mats.insert(key, summarize_materials(obj));
+            mats.insert(key.clone(), summarize_materials(obj));
+        }
+        if let Some(obj) = c.first_person.as_object() {
+            let mut rec = obj.clone();
+            if c.ik.is_object() {
+                rec.insert("ik".into(), c.ik.clone());
+            }
+            fp.insert(key, Value::Object(rec));
         }
     }
     for (f, why) in bad { writeln!(s, "!\t{}\t{}", clean(f), clean(why))? }
@@ -325,6 +358,7 @@ fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &
     let _ = std::fs::write(at.loader.join("physics.json"), serde_json::to_vec_pretty(&Value::Object(phys))?);
     let _ = std::fs::write(at.loader.join("facial.json"), serde_json::to_vec_pretty(&Value::Object(face))?);
     let _ = std::fs::write(at.loader.join("materials.json"), serde_json::to_vec_pretty(&Value::Object(mats))?);
+    let _ = std::fs::write(at.loader.join("firstperson.json"), serde_json::to_vec_pretty(&Value::Object(fp))?);
     Ok(())
 }
 

@@ -376,7 +376,8 @@ def main():
     # the room that is left
     sizes, own = {}, {}
     for key, t in tiles.items():
-        side = max(t["colour"].size) if t["colour"] else 64
+        dims = [max(im.size) for im in (t["colour"], t["normal"], t["mr"], t["emissive_im"]) if im is not None]
+        side = max(dims) if dims else 64
         sizes[key] = own[key] = min(1024, 1 << max(6, round(math.log2(side))))
     while (corners := place(sizes)) is None:
         worst = min((k for k in sizes if sizes[k] > 32), key=lambda k: tiles[k]["worth"] / sizes[k] ** 2, default=None)

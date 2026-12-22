@@ -1,11 +1,12 @@
-// Facial blendshape & facial-bone mapping, morph-to-GTA-VI-facial-bone synthesis,
-// and live 3D facial/lip-sync viewport preview.
+// Full Apple ARKit 52 FACS Facial Blendshape + VRM/VRChat/MMD mapping,
+// 19-bone GTA VI facial rig synthesis (FB_* / FB_Retargeting_*), and live 3D ARKit lip-sync preview.
 import * as THREE from "three";
 import { rest } from "./skeleton.js";
 
-// Canonical GTA VI facial bones verified present in both skeleton_male.json and skeleton_female.json.
+// 19 Canonical GTA VI facial bones verified present in both skeleton_male.json and skeleton_female.json.
 export const FACIAL_BONE_TARGETS = {
   jaw: "FB_Jaw",
+  chin: "BM_Chin",
   eyeL: "FB_L_Eyeball",
   eyeR: "FB_R_Eyeball",
   lidL: "FB_Retargeting_L_EyeLid",
@@ -15,17 +16,82 @@ export const FACIAL_BONE_TARGETS = {
   browOutL: "FB_Retargeting_L_EyebrowOuter",
   browOutR: "FB_Retargeting_R_EyebrowOuter",
   lipUpper: "FB_Retargeting_C_LipUpper",
+  lipUpperL: "FB_Retargeting_L_LipUpper",
+  lipUpperR: "FB_Retargeting_R_LipUpper",
   lipLower: "FB_Retargeting_C_LipLower",
   lipCornerL: "FB_Retargeting_L_LipLower",
   lipCornerR: "FB_Retargeting_R_LipLower",
   cheekL: "FB_Retargeting_L_Cheek",
   cheekR: "FB_Retargeting_R_Cheek",
-  chin: "BM_Chin",
+  nose: "FB_Retargeting_NoseTip",
   tongue: "FB_Tongue_Root",
 };
 
+// All 52 canonical Apple ARKit facial blendshapes (with FACS Action Units & GTA VI target bones).
+export const ARKIT_52 = [
+  // ---- Brows (5) ----
+  { id: "browDownLeft", au: "AU4", label: "Brow Down L", group: "brow", boneRole: "browL", side: +1 },
+  { id: "browDownRight", au: "AU4", label: "Brow Down R", group: "brow", boneRole: "browR", side: -1 },
+  { id: "browInnerUp", au: "AU1", label: "Brow Inner Up", group: "brow", boneRole: "browL", side: 0 },
+  { id: "browOuterUpLeft", au: "AU2", label: "Brow Outer Up L", group: "brow", boneRole: "browOutL", side: +1 },
+  { id: "browOuterUpRight", au: "AU2", label: "Brow Outer Up R", group: "brow", boneRole: "browOutR", side: -1 },
+  // ---- Eyes (14) ----
+  { id: "eyeBlinkLeft", au: "AU45", label: "Eye Blink L", group: "eye", boneRole: "lidL", side: +1 },
+  { id: "eyeBlinkRight", au: "AU45", label: "Eye Blink R", group: "eye", boneRole: "lidR", side: -1 },
+  { id: "eyeLookDownLeft", au: "M64", label: "Eye Look Down L", group: "eye", boneRole: "eyeL", side: +1 },
+  { id: "eyeLookDownRight", au: "M64", label: "Eye Look Down R", group: "eye", boneRole: "eyeR", side: -1 },
+  { id: "eyeLookInLeft", au: "M62", label: "Eye Look In L", group: "eye", boneRole: "eyeL", side: +1 },
+  { id: "eyeLookInRight", au: "M61", label: "Eye Look In R", group: "eye", boneRole: "eyeR", side: -1 },
+  { id: "eyeLookOutLeft", au: "M61", label: "Eye Look Out L", group: "eye", boneRole: "eyeL", side: +1 },
+  { id: "eyeLookOutRight", au: "M62", label: "Eye Look Out R", group: "eye", boneRole: "eyeR", side: -1 },
+  { id: "eyeLookUpLeft", au: "M63", label: "Eye Look Up L", group: "eye", boneRole: "eyeL", side: +1 },
+  { id: "eyeLookUpRight", au: "M63", label: "Eye Look Up R", group: "eye", boneRole: "eyeR", side: -1 },
+  { id: "eyeSquintLeft", au: "AU7", label: "Eye Squint L", group: "eye", boneRole: "lidL", side: +1 },
+  { id: "eyeSquintRight", au: "AU7", label: "Eye Squint R", group: "eye", boneRole: "lidR", side: -1 },
+  { id: "eyeWideLeft", au: "AU5", label: "Eye Wide L", group: "eye", boneRole: "lidL", side: +1 },
+  { id: "eyeWideRight", au: "AU5", label: "Eye Wide R", group: "eye", boneRole: "lidR", side: -1 },
+  // ---- Jaw (4) ----
+  { id: "jawForward", au: "AD29", label: "Jaw Forward", group: "jaw", boneRole: "jaw", side: 0 },
+  { id: "jawLeft", au: "AD30", label: "Jaw Left", group: "jaw", boneRole: "jaw", side: +1 },
+  { id: "jawOpen", au: "AU26", label: "Jaw Open", group: "jaw", boneRole: "jaw", side: 0 },
+  { id: "jawRight", au: "AD30", label: "Jaw Right", group: "jaw", boneRole: "jaw", side: -1 },
+  // ---- Mouth (23) ----
+  { id: "mouthClose", au: "AU8", label: "Mouth Close", group: "mouth", boneRole: "lipLower", side: 0 },
+  { id: "mouthFunnel", au: "AU22", label: "Mouth Funnel", group: "mouth", boneRole: "lipUpper", side: 0 },
+  { id: "mouthPucker", au: "AU18", label: "Mouth Pucker", group: "mouth", boneRole: "lipUpper", side: 0 },
+  { id: "mouthLeft", au: "MTH", label: "Mouth Left", group: "mouth", boneRole: "lipCornerL", side: +1 },
+  { id: "mouthRight", au: "MTH", label: "Mouth Right", group: "mouth", boneRole: "lipCornerR", side: -1 },
+  { id: "mouthSmileLeft", au: "AU12", label: "Mouth Smile L", group: "mouth", boneRole: "lipCornerL", side: +1 },
+  { id: "mouthSmileRight", au: "AU12", label: "Mouth Smile R", group: "mouth", boneRole: "lipCornerR", side: -1 },
+  { id: "mouthFrownLeft", au: "AU15", label: "Mouth Frown L", group: "mouth", boneRole: "lipCornerL", side: +1 },
+  { id: "mouthFrownRight", au: "AU15", label: "Mouth Frown R", group: "mouth", boneRole: "lipCornerR", side: -1 },
+  { id: "mouthDimpleLeft", au: "AU14", label: "Mouth Dimple L", group: "mouth", boneRole: "lipCornerL", side: +1 },
+  { id: "mouthDimpleRight", au: "AU14", label: "Mouth Dimple R", group: "mouth", boneRole: "lipCornerR", side: -1 },
+  { id: "mouthStretchLeft", au: "AU20", label: "Mouth Stretch L", group: "mouth", boneRole: "lipCornerL", side: +1 },
+  { id: "mouthStretchRight", au: "AU20", label: "Mouth Stretch R", group: "mouth", boneRole: "lipCornerR", side: -1 },
+  { id: "mouthRollLower", au: "AU28", label: "Mouth Roll Lower", group: "mouth", boneRole: "lipLower", side: 0 },
+  { id: "mouthRollUpper", au: "AU28", label: "Mouth Roll Upper", group: "mouth", boneRole: "lipUpper", side: 0 },
+  { id: "mouthShrugLower", au: "AU17", label: "Mouth Shrug Lower", group: "mouth", boneRole: "chin", side: 0 },
+  { id: "mouthShrugUpper", au: "AU17", label: "Mouth Shrug Upper", group: "mouth", boneRole: "lipUpper", side: 0 },
+  { id: "mouthPressLeft", au: "AU24", label: "Mouth Press L", group: "mouth", boneRole: "lipLower", side: +1 },
+  { id: "mouthPressRight", au: "AU24", label: "Mouth Press R", group: "mouth", boneRole: "lipLower", side: -1 },
+  { id: "mouthLowerDownLeft", au: "AU16", label: "Lower Lip Down L", group: "mouth", boneRole: "lipCornerL", side: +1 },
+  { id: "mouthLowerDownRight", au: "AU16", label: "Lower Lip Down R", group: "mouth", boneRole: "lipCornerR", side: -1 },
+  { id: "mouthUpperUpLeft", au: "AU10", label: "Upper Lip Up L", group: "mouth", boneRole: "lipUpperL", side: +1 },
+  { id: "mouthUpperUpRight", au: "AU10", label: "Upper Lip Up R", group: "mouth", boneRole: "lipUpperR", side: -1 },
+  // ---- Cheeks, Nose & Tongue (6) ----
+  { id: "cheekPuff", au: "AD34", label: "Cheek Puff", group: "cheek", boneRole: "cheekL", side: 0 },
+  { id: "cheekSquintLeft", au: "AU6", label: "Cheek Squint L", group: "cheek", boneRole: "cheekL", side: +1 },
+  { id: "cheekSquintRight", au: "AU6", label: "Cheek Squint R", group: "cheek", boneRole: "cheekR", side: -1 },
+  { id: "noseSneerLeft", au: "AU9", label: "Nose Sneer L", group: "cheek", boneRole: "nose", side: +1 },
+  { id: "noseSneerRight", au: "AU9", label: "Nose Sneer R", group: "cheek", boneRole: "nose", side: -1 },
+  { id: "tongueOut", au: "AD19", label: "Tongue Out", group: "cheek", boneRole: "tongue", side: 0 },
+];
+
+export const ARKIT_SET = new Set(ARKIT_52.map((x) => x.id));
+
+// Core viseme & summary channels (preserved for backward compatibility with VRM/VRChat/MMD workflows).
 export const FACIAL_CHANNELS = [
-  // Lip-sync & mouth visemes
   { id: "jawOpen", label: "Jaw open", group: "lip", boneRole: "jaw" },
   { id: "visemeAA", label: "Viseme AA (ah)", group: "lip", boneRole: "jaw" },
   { id: "visemeEE", label: "Viseme EE (eh)", group: "lip", boneRole: "lipCornerL" },
@@ -34,14 +100,12 @@ export const FACIAL_CHANNELS = [
   { id: "visemeOU", label: "Viseme OU (oo)", group: "lip", boneRole: "lipLower" },
   { id: "mouthSmile", label: "Smile", group: "expr", boneRole: "lipCornerL" },
   { id: "mouthFrown", label: "Frown", group: "expr", boneRole: "lipCornerL" },
-  // Eyes & gaze
   { id: "blinkL", label: "Blink left", group: "eye", boneRole: "lidL" },
   { id: "blinkR", label: "Blink right", group: "eye", boneRole: "lidR" },
   { id: "eyeLookUp", label: "Eye look up", group: "eye", boneRole: "eyeL" },
   { id: "eyeLookDown", label: "Eye look down", group: "eye", boneRole: "eyeL" },
   { id: "eyeLookLeft", label: "Eye look left", group: "eye", boneRole: "eyeL" },
   { id: "eyeLookRight", label: "Eye look right", group: "eye", boneRole: "eyeL" },
-  // Brows & expressions
   { id: "browUp", label: "Brows up", group: "expr", boneRole: "browL" },
   { id: "browDown", label: "Brows down / furrow", group: "expr", boneRole: "browL" },
   { id: "cheekSquint", label: "Cheek squint", group: "expr", boneRole: "cheekL" },
@@ -51,7 +115,77 @@ export const FACIAL_CHANNELS = [
   { id: "surprised", label: "Surprised", group: "expr", boneRole: "jaw" },
 ];
 
-// Pattern matchers covering ARKit 52, VRM 0.x/1.0, VRChat vrc.v_*, CC4/DAZ/Mixamo, and MMD Japanese morph names.
+// Normalize morph target name for flexible ARKit matching: "Eye_Blink_L", "eyeBlink_L", "blendShape1.eyeBlinkLeft" -> "eyeblinkleft".
+function normArkitKey(name) {
+  let s = String(name || "").split(/[.:/|]/).pop().trim();
+  // Expand trailing _L/_R or .L/.R into Left/Right
+  s = s.replace(/([_\s-])l$/i, "left").replace(/([_\s-])r$/i, "right");
+  // Handle prefix L_/R_ -> ...left / ...right
+  if (/^l[_\s-]/i.test(s)) s = s.slice(2) + "left";
+  else if (/^r[_\s-]/i.test(s)) s = s.slice(2) + "right";
+  return s.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+// Build lookup map of normalized ARKit keys + common CC4/MetaHuman/DAZ/Blender/VRM aliases -> canonical ARKit 52 id.
+const ARKIT_ALIAS_MAP = (() => {
+  const m = new Map();
+  for (const spec of ARKIT_52) {
+    m.set(spec.id.toLowerCase(), spec.id);
+    // Also support suffixless left/right swapped orders (e.g. leftEyeBlink -> eyeBlinkLeft)
+    if (spec.id.endsWith("Left")) m.set("left" + spec.id.slice(0, -4).toLowerCase(), spec.id);
+    if (spec.id.endsWith("Right")) m.set("right" + spec.id.slice(0, -5).toLowerCase(), spec.id);
+  }
+  const extra = {
+    mouthopen: "jawOpen",
+    openmouth: "jawOpen",
+    blinkleft: "eyeBlinkLeft",
+    blinkright: "eyeBlinkRight",
+    vrcblinkleft: "eyeBlinkLeft",
+    vrcblinkright: "eyeBlinkRight",
+    fcleyeclosel: "eyeBlinkLeft",
+    fcleyecloser: "eyeBlinkRight",
+    eyelookdownl: "eyeLookDownLeft",
+    eyelookdownr: "eyeLookDownRight",
+    eyelookinl: "eyeLookInLeft",
+    eyelookinr: "eyeLookInRight",
+    eyelookoutl: "eyeLookOutLeft",
+    eyelookoutr: "eyeLookOutRight",
+    eyelookupl: "eyeLookUpLeft",
+    eyelookupr: "eyeLookUpRight",
+    eyesquintl: "eyeSquintLeft",
+    eyesquintr: "eyeSquintRight",
+    eyewidel: "eyeWideLeft",
+    eyewider: "eyeWideRight",
+    browdownl: "browDownLeft",
+    browdownr: "browDownRight",
+    browouterupl: "browOuterUpLeft",
+    browouterupr: "browOuterUpRight",
+    browinnerupl: "browInnerUp",
+    browinnerupr: "browInnerUp",
+    mouthsmilel: "mouthSmileLeft",
+    mouthsmiler: "mouthSmileRight",
+    mouthfrownl: "mouthFrownLeft",
+    mouthfrownr: "mouthFrownRight",
+    mouthdimplel: "mouthDimpleLeft",
+    mouthdimpler: "mouthDimpleRight",
+    mouthstretchl: "mouthStretchLeft",
+    mouthstretchr: "mouthStretchRight",
+    mouthpressl: "mouthPressLeft",
+    mouthpressr: "mouthPressRight",
+    mouthlowerdownl: "mouthLowerDownLeft",
+    mouthlowerdownr: "mouthLowerDownRight",
+    mouthupperupl: "mouthUpperUpLeft",
+    mouthupperupr: "mouthUpperUpRight",
+    cheeksquintl: "cheekSquintLeft",
+    cheeksquintr: "cheekSquintRight",
+    nosesneerl: "noseSneerLeft",
+    nosesneerr: "noseSneerRight",
+    tongue: "tongueOut",
+  };
+  for (const [k, v] of Object.entries(extra)) m.set(k, v);
+  return m;
+})();
+
 const MORPH_PATTERNS = [
   ["jawOpen", [/^jaw[_\s-]?open$/i, /^mouth[_\s-]?open$/i, /^open[_\s-]?mouth$/i]],
   ["visemeAA", [/^(vrc\.v_)?aa$/i, /^a$/i, /^viseme[_\s-]?aa$/i, /^mth[_\s-]?a$/i, /^mouth[_\s-]?a$/i, /^fcl_mth_a$/i, /^あ$/]],
@@ -78,17 +212,23 @@ const MORPH_PATTERNS = [
 ];
 
 const FACIAL_BONE_PATTERNS = [
-  ["jaw", /(^|[_\s.\-])(jaw|chin|lower[_\s-]?jaw|fb_jaw|mandible)([_\s.\-0-9]|$)/i],
+  ["jaw", /(^|[_\s.\-])(jaw|lower[_\s-]?jaw|fb_jaw|mandible)([_\s.\-0-9]|$)/i],
+  ["chin", /(^|[_\s.\-])(chin|bm_chin)([_\s.\-0-9]|$)/i],
   ["eyeL", /(^|[_\s.\-])(l|left)[_\s.\-]*(eye|eyeball)|eye[_\s.\-]*(l|left)($|[_\s.\-0-9])|左目/i],
   ["eyeR", /(^|[_\s.\-])(r|right)[_\s.\-]*(eye|eyeball)|eye[_\s.\-]*(r|right)($|[_\s.\-0-9])|右目/i],
   ["lidL", /(^|[_\s.\-])(l|left)[_\s.\-]*(eyelid|lid)|lid[_\s.\-]*(upper)?[_\s.\-]*(l|left)/i],
   ["lidR", /(^|[_\s.\-])(r|right)[_\s.\-]*(eyelid|lid)|lid[_\s.\-]*(upper)?[_\s.\-]*(r|right)/i],
+  ["browOutL", /(^|[_\s.\-])(l|left)[_\s.\-]*(eyebrow|brow)[_\s.\-]*outer/i],
+  ["browOutR", /(^|[_\s.\-])(r|right)[_\s.\-]*(eyebrow|brow)[_\s.\-]*outer/i],
   ["browL", /(^|[_\s.\-])(l|left)[_\s.\-]*(eyebrow|brow)|brow[_\s.\-]*(l|left)/i],
   ["browR", /(^|[_\s.\-])(r|right)[_\s.\-]*(eyebrow|brow)|brow[_\s.\-]*(r|right)/i],
+  ["cheekL", /(^|[_\s.\-])(l|left)[_\s.\-]*cheek|cheek[_\s.\-]*(l|left)/i],
+  ["cheekR", /(^|[_\s.\-])(r|right)[_\s.\-]*cheek|cheek[_\s.\-]*(r|right)/i],
+  ["nose", /(^|[_\s.\-])(nose|nosetip)([_\s.\-0-9]|$)/i],
   ["tongue", /(^|[_\s.\-])tongue([_\s.\-0-9]|$)/i],
 ];
 
-// Detects blendshapes (morph targets), VRM expressions, and source facial bones on SRC.
+// Detects all 52 ARKit blendshapes, legacy VRM/VRChat/MMD channels, and source facial bones on SRC.
 export function autoFaceMap(src) {
   const allMorphNames = [];
   const seenMorph = new Set();
@@ -104,12 +244,24 @@ export function autoFaceMap(src) {
   }
 
   const morphs = new Map();
+  const arkit = new Map();
   const addMorph = (ch, name) => {
     if (!morphs.has(ch)) morphs.set(ch, []);
     if (!morphs.get(ch).includes(name)) morphs.get(ch).push(name);
   };
+  const addArkit = (id, name) => {
+    if (!arkit.has(id)) arkit.set(id, []);
+    if (!arkit.get(id).includes(name)) arkit.get(id).push(name);
+  };
 
-  // 1. Prefer explicit VRM 1.0 / 0.x expression bindings when available on src.vrmExpressions.
+  // 1. Direct ARKit 52 matching across all morph target names.
+  for (const name of allMorphNames) {
+    const key = normArkitKey(name);
+    const hit = ARKIT_ALIAS_MAP.get(key);
+    if (hit) addArkit(hit, name);
+  }
+
+  // 2. VRM 1.0 / 0.x expression bindings when available on src.vrmExpressions.
   const vrmAlias = {
     aa: "visemeAA", a: "visemeAA",
     ih: "visemeIH", i: "visemeIH",
@@ -132,19 +284,23 @@ export function autoFaceMap(src) {
       if (mapped === "blinkBoth") {
         addMorph("blinkL", mName);
         addMorph("blinkR", mName);
+        addArkit("eyeBlinkLeft", mName);
+        addArkit("eyeBlinkRight", mName);
       } else {
         addMorph(mapped, mName);
       }
     }
   }
 
-  // 2. Pattern-match morph target names directly.
+  // 3. Pattern-match morph target names for summary channels & visemes.
   for (const name of allMorphNames) {
     for (const [ch, patterns] of MORPH_PATTERNS) {
       if (patterns.some((re) => re.test(name))) {
         if (ch === "blinkBoth") {
           addMorph("blinkL", name);
           addMorph("blinkR", name);
+          addArkit("eyeBlinkLeft", name);
+          addArkit("eyeBlinkRight", name);
         } else {
           addMorph(ch, name);
         }
@@ -152,12 +308,49 @@ export function autoFaceMap(src) {
       }
     }
   }
-  // If jawOpen wasn't found directly, fall back to visemeAA.
+
+  // Cross-populate summary channels <-> ARKit 52 so both APIs stay 100% in sync!
+  const bridge = [
+    ["jawOpen", "jawOpen"],
+    ["eyeBlinkLeft", "blinkL"],
+    ["eyeBlinkRight", "blinkR"],
+    ["mouthSmileLeft", "mouthSmile"],
+    ["mouthSmileRight", "mouthSmile"],
+    ["mouthFrownLeft", "mouthFrown"],
+    ["mouthFrownRight", "mouthFrown"],
+    ["browInnerUp", "browUp"],
+    ["browOuterUpLeft", "browUp"],
+    ["browOuterUpRight", "browUp"],
+    ["browDownLeft", "browDown"],
+    ["browDownRight", "browDown"],
+    ["cheekSquintLeft", "cheekSquint"],
+    ["cheekSquintRight", "cheekSquint"],
+    ["eyeLookUpLeft", "eyeLookUp"],
+    ["eyeLookDownLeft", "eyeLookDown"],
+    ["eyeLookOutLeft", "eyeLookLeft"],
+    ["eyeLookOutRight", "eyeLookRight"],
+    ["mouthFunnel", "visemeOH"],
+    ["mouthPucker", "visemeOU"],
+  ];
+  const alreadyArkit = new Set([...arkit.values()].flat());
+  for (const [akId, chId] of bridge) {
+    for (const mName of arkit.get(akId) || []) addMorph(chId, mName);
+  }
+  for (const [akId, chId] of bridge) {
+    if (!arkit.has(akId) && morphs.has(chId)) {
+      for (const mName of morphs.get(chId)) {
+        if (!alreadyArkit.has(mName)) addArkit(akId, mName);
+      }
+    }
+  }
   if (!morphs.has("jawOpen") && morphs.has("visemeAA")) {
     morphs.set("jawOpen", [...morphs.get("visemeAA")]);
   }
+  if (!arkit.has("jawOpen") && morphs.has("jawOpen")) {
+    for (const mName of morphs.get("jawOpen")) addArkit("jawOpen", mName);
+  }
 
-  // 3. Detect source facial bones (skipping bones that are merely eye-end / IK helpers).
+  // 4. Detect source facial bones (skipping eye-end / IK helpers).
   const bones = new Map();
   for (let i = 0; i < (src?.bones?.length || 0); i++) {
     const name = src.bones[i].name || "";
@@ -170,19 +363,24 @@ export function autoFaceMap(src) {
     }
   }
 
-  const hasAny = morphs.size > 0 || bones.size > 0;
+  const hasAny = arkit.size > 0 || morphs.size > 0 || bones.size > 0;
   return {
+    arkit,
     morphs,
     bones,
     allMorphNames,
     bakeToBones: hasAny,
-    keepMouth: morphs.has("jawOpen") || morphs.has("visemeAA") || bones.has("jaw"),
+    keepMouth: arkit.has("jawOpen") || arkit.has("tongueOut") || morphs.has("jawOpen") || morphs.has("visemeAA") || bones.has("jaw"),
     calibrated: {
       jawMaxDeg: 22.0,
       eyeMaxH: 22.0,
       eyeMaxV: 15.0,
       lipAmp: 1.0,
       blinkAmp: 1.0,
+      browAmp: 1.0,
+      cheekAmp: 1.0,
+      noseAmp: 1.0,
+      tongueAmp: 1.0,
     },
   };
 }
@@ -197,7 +395,6 @@ function blendVertexWeight(skinIdx, skinW, vi, boneIndex, weight) {
   if (existing >= 0) {
     ws[existing] = Math.max(ws[existing], w);
   } else {
-    // Scale down existing weights to make room and drop the smallest slot.
     let minSlot = 0;
     for (let k = 1; k < 4; k++) if (ws[k] < ws[minSlot]) minSlot = k;
     const scale = 1 - w;
@@ -210,8 +407,8 @@ function blendVertexWeight(skinIdx, skinW, vi, boneIndex, weight) {
   skinW.setXYZW(vi, ws[0] / sum, ws[1] / sum, ws[2] / sum, ws[3] / sum);
 }
 
-// Synthesizes GTA VI facial bone weights on fitted SkinnedMeshes from source blendshape deltas,
-// so RAGE 9's bone-only .zdd format can animate jaw, lip corners, eyelids, and eyebrows at runtime!
+// Synthesizes GTA VI facial bone weights on fitted SkinnedMeshes across all 19 FB_* / FB_Retargeting_*
+// facial bones from ARKit 52 & legacy morph deltas so RAGE 9's bone-only .zdd format animates full FACS expressions!
 export function synthesizeFacialRig(fittedRoot, faceMap, target) {
   const usedBones = new Set();
   if (!faceMap || !faceMap.bakeToBones) return usedBones;
@@ -222,21 +419,14 @@ export function synthesizeFacialRig(fittedRoot, faceMap, target) {
     return name && targetIdx.has(name) ? { name, idx: targetIdx.get(name) } : null;
   };
 
-  // Mark any facial bones that came directly from mapped source facial bones.
   for (const role of faceMap.bones?.keys?.() || []) {
     const b = resolveBone(role);
     if (b) usedBones.add(b.name);
   }
 
   const headBone = targetIdx.get("SKEL_Head");
-  const jawBone = resolveBone("jaw");
-  const lidLBone = resolveBone("lidL");
-  const lidRBone = resolveBone("lidR");
-  const browLBone = resolveBone("browL");
-  const browRBone = resolveBone("browR");
-  const lipCornerLBone = resolveBone("lipCornerL");
-  const lipCornerRBone = resolveBone("lipCornerR");
   const headPos = headBone !== undefined ? targetPos[headBone] : new THREE.Vector3(0, 1.6, 0);
+  const boneMap = Object.fromEntries(Object.keys(FACIAL_BONE_TARGETS).map((role) => [role, resolveBone(role)]));
 
   let maxJawDisp = 0;
 
@@ -250,10 +440,14 @@ export function synthesizeFacialRig(fittedRoot, faceMap, target) {
     const basePos = geo.attributes.position;
     if (!dict || !morphPos?.length || !skinIdx || !skinW || !basePos) return;
 
-    const getAttr = (channelId) => {
-      const names = faceMap.morphs?.get?.(channelId) || [];
-      for (const n of names) {
-        if (dict[n] !== undefined && morphPos[dict[n]]) return morphPos[dict[n]];
+    const getAttr = (...ids) => {
+      for (const id of ids) {
+        for (const n of faceMap.arkit?.get?.(id) || []) {
+          if (dict[n] !== undefined && morphPos[dict[n]]) return morphPos[dict[n]];
+        }
+        for (const n of faceMap.morphs?.get?.(id) || []) {
+          if (dict[n] !== undefined && morphPos[dict[n]]) return morphPos[dict[n]];
+        }
       }
       return null;
     };
@@ -263,19 +457,17 @@ export function synthesizeFacialRig(fittedRoot, faceMap, target) {
       let peak = 0;
       const n = basePos.count;
       for (let i = 0; i < n; i++) {
-        const dx = attr.getX(i), dy = attr.getY(i), dz = attr.getZ(i);
-        const mag = Math.hypot(dx, dy, dz);
+        const mag = Math.hypot(attr.getX(i), attr.getY(i), attr.getZ(i));
         if (mag > peak) peak = mag;
       }
       if (peak < 0.0005) return 0;
       let touched = 0;
       for (let i = 0; i < n; i++) {
-        const dx = attr.getX(i), dy = attr.getY(i), dz = attr.getZ(i);
-        const mag = Math.hypot(dx, dy, dz);
+        const mag = Math.hypot(attr.getX(i), attr.getY(i), attr.getZ(i));
         if (mag < peak * 0.12) continue;
         if (sideFilter !== 0) {
           const x = basePos.getX(i) - headPos.x;
-          // In GTA VI model space, +X is the character's left side and -X is the right side.
+          // In GTA VI model space, +X is character's left and -X is character's right.
           if (sideFilter > 0 && x < -0.002) continue;
           if (sideFilter < 0 && x > 0.002) continue;
         }
@@ -287,40 +479,56 @@ export function synthesizeFacialRig(fittedRoot, faceMap, target) {
       return peak;
     };
 
-    const jawAttr = getAttr("jawOpen") || getAttr("visemeAA") || getAttr("visemeOH");
-    if (jawAttr && jawBone) {
-      const p = applyMorphToBone(jawAttr, jawBone, 0.90, 0);
+    // 1. Jaw & Chin (jawOpen, jawForward, jawLeft, jawRight, mouthShrugLower)
+    const jawAttr = getAttr("jawOpen", "visemeAA", "visemeOH");
+    if (jawAttr && boneMap.jaw) {
+      const p = applyMorphToBone(jawAttr, boneMap.jaw, 0.90, 0);
       if (p > maxJawDisp) maxJawDisp = p;
     }
+    applyMorphToBone(getAttr("mouthShrugLower"), boneMap.chin, 0.70, 0);
 
-    const blinkLAttr = getAttr("blinkL");
-    const blinkRAttr = getAttr("blinkR");
-    if (blinkLAttr && blinkRAttr && blinkLAttr === blinkRAttr) {
-      // Combined blink morph: split left/right by X coordinate relative to head center.
-      applyMorphToBone(blinkLAttr, lidLBone, 0.85, +1);
-      applyMorphToBone(blinkRAttr, lidRBone, 0.85, -1);
+    // 2. Eyelids (eyeBlinkLeft/Right, eyeSquintLeft/Right, eyeWideLeft/Right)
+    const blinkL = getAttr("eyeBlinkLeft", "blinkL", "eyeSquintLeft", "eyeWideLeft");
+    const blinkR = getAttr("eyeBlinkRight", "blinkR", "eyeSquintRight", "eyeWideRight");
+    if (blinkL && blinkR && blinkL === blinkR) {
+      applyMorphToBone(blinkL, boneMap.lidL, 0.85, +1);
+      applyMorphToBone(blinkR, boneMap.lidR, 0.85, -1);
     } else {
-      applyMorphToBone(blinkLAttr, lidLBone, 0.85, 0);
-      applyMorphToBone(blinkRAttr, lidRBone, 0.85, 0);
+      applyMorphToBone(blinkL, boneMap.lidL, 0.85, 0);
+      applyMorphToBone(blinkR, boneMap.lidR, 0.85, 0);
     }
 
-    const browAttr = getAttr("browUp") || getAttr("browDown");
-    if (browAttr) {
-      applyMorphToBone(browAttr, browLBone, 0.75, +1);
-      applyMorphToBone(browAttr, browRBone, 0.75, -1);
-    }
+    // 3. Eyebrows Inner & Outer (browInnerUp, browDownLeft/Right, browOuterUpLeft/Right)
+    const browInL = getAttr("browDownLeft", "browInnerUp", "browUp", "browDown");
+    const browInR = getAttr("browDownRight", "browInnerUp", "browUp", "browDown");
+    applyMorphToBone(browInL, boneMap.browL, 0.75, +1);
+    applyMorphToBone(browInR, boneMap.browR, 0.75, -1);
+    applyMorphToBone(getAttr("browOuterUpLeft"), boneMap.browOutL, 0.75, +1);
+    applyMorphToBone(getAttr("browOuterUpRight"), boneMap.browOutR, 0.75, -1);
 
-    const smileAttr = getAttr("mouthSmile") || getAttr("happy") || getAttr("visemeEE");
-    if (smileAttr) {
-      applyMorphToBone(smileAttr, lipCornerLBone, 0.65, +1);
-      applyMorphToBone(smileAttr, lipCornerRBone, 0.65, -1);
-    }
+    // 4. Upper & Lower Lips + Mouth Corners (all 23 ARKit mouth shapes)
+    applyMorphToBone(getAttr("mouthFunnel", "mouthPucker", "mouthRollUpper", "mouthShrugUpper", "visemeIH"), boneMap.lipUpper, 0.68, 0);
+    applyMorphToBone(getAttr("mouthUpperUpLeft"), boneMap.lipUpperL, 0.68, +1);
+    applyMorphToBone(getAttr("mouthUpperUpRight"), boneMap.lipUpperR, 0.68, -1);
+    applyMorphToBone(getAttr("mouthClose", "mouthRollLower", "visemeOU"), boneMap.lipLower, 0.68, 0);
+
+    const cornerL = getAttr("mouthSmileLeft", "mouthStretchLeft", "mouthFrownLeft", "mouthDimpleLeft", "mouthLowerDownLeft", "mouthSmile", "happy", "visemeEE");
+    const cornerR = getAttr("mouthSmileRight", "mouthStretchRight", "mouthFrownRight", "mouthDimpleRight", "mouthLowerDownRight", "mouthSmile", "happy", "visemeEE");
+    applyMorphToBone(cornerL, boneMap.lipCornerL, 0.66, +1);
+    applyMorphToBone(cornerR, boneMap.lipCornerR, 0.66, -1);
+
+    // 5. Cheeks, Nose Sneer, and Tongue
+    const cheekL = getAttr("cheekSquintLeft", "cheekPuff", "cheekSquint");
+    const cheekR = getAttr("cheekSquintRight", "cheekPuff", "cheekSquint");
+    applyMorphToBone(cheekL, boneMap.cheekL, 0.60, +1);
+    applyMorphToBone(cheekR, boneMap.cheekR, 0.60, -1);
+    applyMorphToBone(getAttr("noseSneerLeft", "noseSneerRight"), boneMap.nose, 0.65, 0);
+    applyMorphToBone(getAttr("tongueOut"), boneMap.tongue, 0.85, 0);
 
     skinIdx.needsUpdate = true;
     skinW.needsUpdate = true;
   });
 
-  // Calibrate jaw opening angle from observed morph arc length (assuming ~8.5 cm jaw lever arm).
   if (maxJawDisp > 0.002) {
     const deg = (maxJawDisp / 0.085) * (180 / Math.PI);
     faceMap.calibrated.jawMaxDeg = Math.round(Math.max(12, Math.min(34, deg)) * 10) / 10;
@@ -329,11 +537,12 @@ export function synthesizeFacialRig(fittedRoot, faceMap, target) {
   return usedBones;
 }
 
-// Serializes the facial rig metadata embedded into root.userData.characterswap.facial and facial.json.
+// Serializes full ARKit 52 + 19-bone GTA VI facial metadata for root.userData.characterswap.facial & facial.json.
 export function serializeFacial(faceMap, usedBones = new Set()) {
   if (!faceMap) return null;
   const bones = [...usedBones];
-  const hasAny = bones.length > 0 || (faceMap.morphs?.size || 0) > 0 || (faceMap.bones?.size || 0) > 0;
+  const arkitCount = faceMap.arkit?.size || 0;
+  const hasAny = bones.length > 0 || arkitCount > 0 || (faceMap.morphs?.size || 0) > 0 || (faceMap.bones?.size || 0) > 0;
   if (!hasAny) return null;
   const has = (role) => {
     const g = FACIAL_BONE_TARGETS[role];
@@ -341,33 +550,60 @@ export function serializeFacial(faceMap, usedBones = new Set()) {
   };
   return {
     hasFacial: true,
+    arkitCount,
     keepMouth: !!faceMap.keepMouth,
-    jaw: has("jaw") || (faceMap.bakeToBones && faceMap.morphs?.has?.("jawOpen") ? FACIAL_BONE_TARGETS.jaw : ""),
+    jaw: has("jaw") || (faceMap.bakeToBones && (faceMap.arkit?.has?.("jawOpen") || faceMap.morphs?.has?.("jawOpen")) ? FACIAL_BONE_TARGETS.jaw : ""),
+    chin: has("chin"),
     eyeL: has("eyeL"),
     eyeR: has("eyeR"),
     lidL: has("lidL"),
     lidR: has("lidR"),
     browL: has("browL"),
     browR: has("browR"),
+    browOutL: has("browOutL"),
+    browOutR: has("browOutR"),
+    lipUpper: has("lipUpper"),
+    lipUpperL: has("lipUpperL"),
+    lipUpperR: has("lipUpperR"),
+    lipLower: has("lipLower"),
     lipCornerL: has("lipCornerL"),
     lipCornerR: has("lipCornerR"),
+    cheekL: has("cheekL"),
+    cheekR: has("cheekR"),
+    nose: has("nose"),
+    tongue: has("tongue"),
     jawMaxDeg: faceMap.calibrated?.jawMaxDeg ?? 22.0,
     eyeMaxH: faceMap.calibrated?.eyeMaxH ?? 22.0,
     eyeMaxV: faceMap.calibrated?.eyeMaxV ?? 15.0,
     lipAmp: faceMap.calibrated?.lipAmp ?? 1.0,
     blinkAmp: faceMap.calibrated?.blinkAmp ?? 1.0,
     bones,
+    arkit: Object.fromEntries([...(faceMap.arkit || new Map()).entries()].map(([k, v]) => [k, [...v]])),
     channels: Object.fromEntries([...(faceMap.morphs || new Map()).entries()].map(([k, v]) => [k, [...v]])),
   };
 }
 
-// Live viewport facial & lip-sync preview (drives real morphTargetInfluences + facial bones).
+// FACS ARKit 52 Expression presets for instant Importer testing.
+export const ARKIT_PRESETS = {
+  neutral: {},
+  smile: { mouthSmileLeft: 0.9, mouthSmileRight: 0.9, cheekSquintLeft: 0.55, cheekSquintRight: 0.55, mouthDimpleLeft: 0.35, mouthDimpleRight: 0.35 },
+  angry: { browDownLeft: 0.9, browDownRight: 0.9, noseSneerLeft: 0.7, noseSneerRight: 0.7, eyeSquintLeft: 0.55, eyeSquintRight: 0.55, mouthPressLeft: 0.5, mouthPressRight: 0.5, mouthFrownLeft: 0.45, mouthFrownRight: 0.45 },
+  sad: { browInnerUp: 0.85, mouthFrownLeft: 0.8, mouthFrownRight: 0.8, mouthShrugLower: 0.5 },
+  surprised: { browInnerUp: 0.9, browOuterUpLeft: 0.85, browOuterUpRight: 0.85, eyeWideLeft: 0.9, eyeWideRight: 0.9, jawOpen: 0.65 },
+  sneer: { noseSneerLeft: 0.95, noseSneerRight: 0.95, mouthUpperUpLeft: 0.75, mouthUpperUpRight: 0.75, eyeSquintLeft: 0.4, eyeSquintRight: 0.4 },
+  pucker: { mouthPucker: 0.95, mouthFunnel: 0.25, jawOpen: 0.12 },
+  funnel: { mouthFunnel: 0.95, jawOpen: 0.45 },
+  tongue: { jawOpen: 0.45, tongueOut: 0.95 },
+};
+
+// Live viewport ARKit 52 facial & multi-phoneme lip-sync preview.
 export class FacialPreview {
   constructor() {
     this.root = null;
     this.faceMap = null;
     this.speaking = false;
     this.time = 0;
+    this.preset = "neutral";
     this.manual = { jawOpen: 0, blink: 0, smile: 0, brow: 0, gazeX: 0, gazeY: 0 };
     this.restQuat = new Map();
     this.bonesByRole = new Map();
@@ -397,6 +633,11 @@ export class FacialPreview {
     if (key in this.manual) this.manual[key] = Number(value) || 0;
   }
 
+  setPreset(name) {
+    this.preset = name in ARKIT_PRESETS ? name : "neutral";
+    this.apply(this.time);
+  }
+
   setSpeaking(on) {
     this.speaking = !!on;
     if (!on) this.apply(0);
@@ -413,12 +654,13 @@ export class FacialPreview {
       if (b) b.quaternion.copy(q);
     }
     this.speaking = false;
+    this.preset = "neutral";
     this.manual = { jawOpen: 0, blink: 0, smile: 0, brow: 0, gazeX: 0, gazeY: 0 };
   }
 
   step(dt) {
     if (!this.root || !this.faceMap) return;
-    const active = this.speaking || Object.values(this.manual).some((v) => Math.abs(v) > 1e-3);
+    const active = this.speaking || this.preset !== "neutral" || Object.values(this.manual).some((v) => Math.abs(v) > 1e-3);
     if (!active) return;
     this.time += Math.min(dt, 0.05);
     this.apply(this.time);
@@ -426,32 +668,57 @@ export class FacialPreview {
 
   apply(t) {
     if (!this.root || !this.faceMap) return;
-    let jaw = this.manual.jawOpen;
+    const ak = {};
+    const addAk = (id, v) => { if (v > 1e-4) ak[id] = Math.min(1, Math.max(ak[id] || 0, v)); };
+
+    // Apply ARKit preset first
+    for (const [id, v] of Object.entries(ARKIT_PRESETS[this.preset] || {})) addAk(id, v);
+
+    let jaw = Math.max(this.manual.jawOpen, ak.jawOpen || 0);
     let blink = this.manual.blink;
     let smile = this.manual.smile;
     let brow = this.manual.brow;
-    let gazeX = this.manual.gazeX;
-    let gazeY = this.manual.gazeY;
+    const gazeX = this.manual.gazeX;
+    const gazeY = this.manual.gazeY;
     let visAA = jaw, visEE = 0, visOH = 0, visOU = 0;
 
     if (this.speaking) {
-      // Natural multi-syllable speech cadence (~4.5 Hz syllables + phrasing pauses).
       const phrase = 0.5 + 0.5 * Math.sin(t * 1.4);
       const syl = Math.max(0, Math.sin(t * 14.0) * 0.6 + Math.sin(t * 9.3 + 1.1) * 0.4);
       const env = phrase > 0.18 ? syl : 0;
-      jaw = Math.max(jaw, env * 0.85);
+      jaw = Math.max(jaw, env * 0.82);
       visAA = env * (0.5 + 0.5 * Math.sin(t * 3.1));
       visEE = env * Math.max(0, Math.sin(t * 4.7 + 1.4)) * 0.7;
       visOH = env * Math.max(0, Math.sin(t * 3.9 + 2.5)) * 0.8;
       visOU = env * Math.max(0, Math.sin(t * 5.2 + 0.4)) * 0.6;
-      // Natural blink every ~3.4 s (140 ms asymmetric blink).
+      addAk("jawOpen", jaw);
+      addAk("mouthFunnel", visOH * 0.85);
+      addAk("mouthPucker", visOU * 0.85);
+      addAk("mouthStretchLeft", visEE * 0.65);
+      addAk("mouthStretchRight", visEE * 0.65);
+      addAk("mouthLowerDownLeft", visAA * 0.55);
+      addAk("mouthLowerDownRight", visAA * 0.55);
+      addAk("mouthUpperUpLeft", visEE * 0.35);
+      addAk("mouthUpperUpRight", visEE * 0.35);
+      addAk("mouthClose", env < 0.08 ? 0.35 : 0);
       const phase = t % 3.4;
       if (phase < 0.14) blink = Math.max(blink, Math.sin((phase / 0.14) * Math.PI));
-      // Subtle expressive brow lift while speaking.
       brow = Math.max(brow, env * 0.25);
     }
 
-    const weights = {
+    addAk("jawOpen", jaw);
+    addAk("eyeBlinkLeft", blink);
+    addAk("eyeBlinkRight", blink);
+    if (smile > 0) addAk("mouthSmileLeft", smile), addAk("mouthSmileRight", smile);
+    if (smile < 0) addAk("mouthFrownLeft", -smile), addAk("mouthFrownRight", -smile);
+    if (brow > 0) addAk("browInnerUp", brow), addAk("browOuterUpLeft", brow * 0.8), addAk("browOuterUpRight", brow * 0.8);
+    if (brow < 0) addAk("browDownLeft", -brow), addAk("browDownRight", -brow);
+    if (gazeX < 0) addAk("eyeLookOutLeft", -gazeX), addAk("eyeLookInRight", -gazeX);
+    if (gazeX > 0) addAk("eyeLookInLeft", gazeX), addAk("eyeLookOutRight", gazeX);
+    if (gazeY > 0) addAk("eyeLookUpLeft", gazeY), addAk("eyeLookUpRight", gazeY);
+    if (gazeY < 0) addAk("eyeLookDownLeft", -gazeY), addAk("eyeLookDownRight", -gazeY);
+
+    const legacy = {
       jawOpen: jaw,
       visemeAA: visAA,
       visemeEE: visEE,
@@ -470,20 +737,24 @@ export class FacialPreview {
       eyeLookDown: Math.max(0, -gazeY),
     };
 
-    // 1. Drive actual morph targets if present on the viewport meshes.
+    // 1. Drive real morphTargetInfluences (both ARKit 52 and legacy channels).
     this.root.traverse((o) => {
       if (!o.isMesh || !o.morphTargetDictionary || !o.morphTargetInfluences) return;
       o.morphTargetInfluences.fill(0);
-      for (const [ch, val] of Object.entries(weights)) {
-        if (!(val > 1e-4)) continue;
-        for (const name of this.faceMap.morphs?.get?.(ch) || []) {
-          const idx = o.morphTargetDictionary[name];
-          if (idx !== undefined) o.morphTargetInfluences[idx] = Math.min(1, Math.max(o.morphTargetInfluences[idx], val));
+      const applyMap = (mapObj, weightObj) => {
+        for (const [id, val] of Object.entries(weightObj)) {
+          if (!(val > 1e-4)) continue;
+          for (const name of mapObj?.get?.(id) || []) {
+            const idx = o.morphTargetDictionary[name];
+            if (idx !== undefined) o.morphTargetInfluences[idx] = Math.min(1, Math.max(o.morphTargetInfluences[idx], val));
+          }
         }
-      }
+      };
+      applyMap(this.faceMap.arkit, ak);
+      applyMap(this.faceMap.morphs, legacy);
     });
 
-    // 2. Drive synthesized/mapped GTA VI facial bones with additive local Euler offsets.
+    // 2. Drive all 19 synthesized/mapped GTA VI facial bones from the ARKit 52 FACS weights.
     const deg = Math.PI / 180;
     const setBoneRot = (role, rxDeg, ryDeg, rzDeg) => {
       const b = this.bonesByRole.get(role), base = this.restQuat.get(role);
@@ -491,15 +762,30 @@ export class FacialPreview {
       const dq = new THREE.Quaternion().setFromEuler(new THREE.Euler(rxDeg * deg, ryDeg * deg, rzDeg * deg, "XYZ"));
       b.quaternion.copy(base).multiply(dq);
     };
-    const jawDeg = (this.faceMap.calibrated?.jawMaxDeg ?? 22) * jaw;
-    setBoneRot("jaw", jawDeg, 0, 0);
+    const w = (k) => ak[k] || 0;
+    const jawDeg = (this.faceMap.calibrated?.jawMaxDeg ?? 22) * w("jawOpen");
+    const jawSide = (w("jawLeft") - w("jawRight")) * 8;
+    setBoneRot("jaw", jawDeg, jawSide, 0);
+    setBoneRot("chin", -w("mouthShrugLower") * 10, 0, 0);
     setBoneRot("eyeL", -gazeY * 15, gazeX * 22, 0);
     setBoneRot("eyeR", -gazeY * 15, gazeX * 22, 0);
-    setBoneRot("lidL", blink * 28, 0, 0);
-    setBoneRot("lidR", blink * 28, 0, 0);
-    setBoneRot("browL", -brow * 12, 0, brow * 6);
-    setBoneRot("browR", -brow * 12, 0, -brow * 6);
-    setBoneRot("lipCornerL", -smile * 10, 0, smile * 12);
-    setBoneRot("lipCornerR", -smile * 10, 0, -smile * 12);
+    setBoneRot("lidL", (w("eyeBlinkLeft") * 28 + w("eyeSquintLeft") * 10 - w("eyeWideLeft") * 10), 0, 0);
+    setBoneRot("lidR", (w("eyeBlinkRight") * 28 + w("eyeSquintRight") * 10 - w("eyeWideRight") * 10), 0, 0);
+    setBoneRot("browL", (w("browDownLeft") * 11 - w("browInnerUp") * 11), 0, (w("browInnerUp") * 6 - w("browDownLeft") * 6));
+    setBoneRot("browR", (w("browDownRight") * 11 - w("browInnerUp") * 11), 0, -(w("browInnerUp") * 6 - w("browDownRight") * 6));
+    setBoneRot("browOutL", -w("browOuterUpLeft") * 11, 0, w("browOuterUpLeft") * 5);
+    setBoneRot("browOutR", -w("browOuterUpRight") * 11, 0, -w("browOuterUpRight") * 5);
+    setBoneRot("lipUpper", -(w("mouthFunnel") * 8 + w("mouthPucker") * 6), 0, 0);
+    setBoneRot("lipUpperL", -w("mouthUpperUpLeft") * 10, 0, 0);
+    setBoneRot("lipUpperR", -w("mouthUpperUpRight") * 10, 0, 0);
+    setBoneRot("lipLower", (w("mouthLowerDownLeft") + w("mouthLowerDownRight")) * 5 - w("mouthClose") * 6, 0, 0);
+    const smL = w("mouthSmileLeft") - w("mouthFrownLeft");
+    const smR = w("mouthSmileRight") - w("mouthFrownRight");
+    setBoneRot("lipCornerL", -smL * 10, 0, smL * 11 + w("mouthStretchLeft") * 8);
+    setBoneRot("lipCornerR", -smR * 10, 0, -(smR * 11 + w("mouthStretchRight") * 8));
+    setBoneRot("cheekL", -w("cheekSquintLeft") * 8, 0, w("cheekPuff") * 10);
+    setBoneRot("cheekR", -w("cheekSquintRight") * 8, 0, -w("cheekPuff") * 10);
+    setBoneRot("nose", -(w("noseSneerLeft") + w("noseSneerRight")) * 5, 0, 0);
+    setBoneRot("tongue", w("tongueOut") * 22, 0, 0);
   }
 }

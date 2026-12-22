@@ -101,24 +101,37 @@ def plain_material(data, virt):
 MOST_BONES = 210  # in any of the game's own character parts
 
 
-def read_protected_bones(glb_path):
-    """Read GTA VI physics and facial bone names from a fitted GLB's characterswap metadata."""
+PROTECTED_IK_BONES = {
+    "SKEL_L_Hand", "SKEL_R_Hand", "SKEL_L_Foot", "SKEL_R_Foot", "SKEL_L_Toe0", "SKEL_R_Toe0",
+    *(f"SKEL_{s}_Finger{f}{j}" for s in ("L", "R") for f in range(5) for j in range(3)),
+}
+FACIAL_ROLE_KEYS = (
+    "jaw", "chin", "eyeL", "eyeR", "lidL", "lidR", "browL", "browR", "browOutL", "browOutR",
+    "lipUpper", "lipUpperL", "lipUpperR", "lipLower", "lipCornerL", "lipCornerR", "cheekL", "cheekR", "nose", "tongue",
+)
+
+
+def _read_cs_meta(glb_path):
     if not glb_path or not os.path.isfile(glb_path):
-        return set()
+        return {}
     try:
         with open(glb_path, "rb") as f:
             head = f.read(20)
             if head[:4] != b"glTF":
-                return set()
+                return {}
             doc = json.loads(f.read(struct.unpack_from("<I", head, 12)[0]))
     except (OSError, ValueError, struct.error):
-        return set()
-    cs = {}
+        return {}
     for node in doc.get("nodes", []) + doc.get("scenes", []):
         if (node.get("extras") or {}).get("characterswap"):
-            cs = node["extras"]["characterswap"]
-            break
-    keep = set()
+            return node["extras"]["characterswap"]
+    return {}
+
+
+def read_protected_bones(glb_path):
+    """Read GTA VI physics, 19-bone ARKit facial, and Hand/Finger/Foot/Toe IK bone names from a fitted GLB."""
+    cs = _read_cs_meta(glb_path)
+    keep = set(PROTECTED_IK_BONES)
     for entry in cs.get("physics") or []:
         if isinstance(entry, dict) and entry.get("bone"):
             keep.add(entry["bone"])
@@ -127,10 +140,16 @@ def read_protected_bones(glb_path):
         for b in facial.get("bones") or []:
             if isinstance(b, str) and b:
                 keep.add(b)
-        for k in ("jaw", "eyeL", "eyeR", "lidL", "lidR", "browL", "browR", "lipCornerL", "lipCornerR"):
+        for k in FACIAL_ROLE_KEYS:
             if isinstance(facial.get(k), str) and facial[k]:
                 keep.add(facial[k])
     return keep
+
+
+def read_fp_meta(glb_path):
+    """Read First-Person hiding metadata from a fitted GLB's characterswap extras."""
+    fp = _read_cs_meta(glb_path).get("firstPerson")
+    return fp if isinstance(fp, dict) else {}
 
 
 def fewer_bones(ch, skeleton, most=MOST_BONES, keep=None):
@@ -247,6 +266,10 @@ def main():
     ap.add_argument("--skip", default="eyelash,teeth,tongue", help="leave out meshes whose node name holds one of these, "
                     "comma separated (default: %(default)s)")
     ap.add_argument("--keep-mouth", action="store_true", help="keep teeth, tongue, and eyelash meshes (for open-mouth lip-sync & facial animation)")
+    ap.add_argument("--fp-split", action=argparse.BooleanOptionalAction, default=None,
+                    help="split _VICEPEDS_FP_HIDE head/part triangles into a separate First-Person-culled carrier (used with --fp-head-out)")
+    ap.add_argument("--fp-head-out", metavar="FOLDER",
+                    help="folder to write the First-Person-hidden head/part .zdd trio (shadows & mirror reflections preserved by GTA VI)")
     ap.add_argument("--triangles", type=int, nargs=3, metavar=("HI", "BASE", "LO"), default=(24000, 14000, 5000),
                     help="the most triangles close up, at middle distance and far away (default: 24000 14000 5000); "
                     "a lighter model is left as it is")
@@ -295,6 +318,7 @@ def main():
     bones_file = os.path.join(ROOT, "importer", "data", t["skeleton"])
     rest = writer.game_rest(bones_file)
     protected_bones = read_protected_bones(a.glb) if a.glb else set()
+    fp_meta = read_fp_meta(a.glb) if a.glb else {}
     if a.own_skeleton:
         if a.into != "jeans" or not a.glb:
             ap.error("--own-skeleton needs a character and --into jeans")
@@ -310,28 +334,43 @@ def main():
         dropped_special = sorted(b for b in protected_bones if b in lent)
         if dropped_special:
             print(f"  note: {len(dropped_special)} physics/facial bones absent from {spare}.zft remapped to ancestors: {', '.join(dropped_special[:8])}")
+    fp_split_active = False
+    fphead_levels = None
+    skip = ()
     if a.test_shapes:
         ch = test_shapes(rest, marker=bool(a.eye_probe), streamed=a.streamed_eye_probe, paired=a.paired_eye_probe,
                          combined=bool(a.combined_eye_probe), catalogue=a.catalogue_eye_probe or a.catalogue_control)
+        whole_mesh = ch
     elif a.glb:
         skip = tuple(x.strip() for x in a.skip.split(",") if x.strip())
         if a.keep_mouth:
             skip = tuple(x for x in skip if x.lower() not in ("teeth", "tongue", "eyelash"))
-        ch = reduce.weld(writer.load_character(a.glb, rest, a.keep_shape, a.only, skip, whole=False), writer.Character)
+        ch_full = reduce.weld(writer.load_character(a.glb, rest, a.keep_shape, a.only, skip, whole=False), writer.Character)
+        whole_mesh = ch_full
+        want_fp = (a.fp_split is True) or (a.fp_split is None and bool(a.fp_head_out) and fp_meta.get("enabled", True))
+        if want_fp and a.fp_head_out:
+            b_tris, h_tris = writer.fp_split_counts(a.glb, a.only, skip)
+            if b_tris > 0 and h_tris > 0:
+                fp_split_active = True
+                print(f"  first-person dual-carrier split: {b_tris:,} body tris + {h_tris:,} FP-hidden head/part tris")
+        ch = reduce.weld(writer.load_character(a.glb, rest, a.keep_shape, a.only, skip, whole=False, fp_filter="body"), writer.Character) if fp_split_active else ch_full
     else:
         ap.error("give a .glb or --test-shapes")
     what = "test shapes" if a.test_shapes else os.path.basename(a.glb)
     print(f"{what}: {len(ch.positions):,} vertices, {len(ch.triangles):,} triangles, {len(ch.bones)} bones")
     if a.own_skeleton:
         move_weights(ch, lent)
+        if fp_split_active:
+            move_weights(whole_mesh, lent)
     into = fewer_bones(ch, os.path.join(ROOT, "importer", "data", t["skeleton"]), keep=protected_bones)
     if into:
         move_weights(ch, into)
         print(f"  {len(into)} bones that move little were joined with the ones above them: {len(ch.bones)} left")
     levels = {"+hi": ch, "": ch, "+lo": ch}
     if a.glb:
+        fp_body_filter = "body" if fp_split_active else "all"
         # hair apart from the rest, so that it takes a set share of the triangles
-        load = lambda **k: reduce.weld(writer.load_character(a.glb, rest, a.keep_shape, whole=False, **k), writer.Character)  # noqa: E731
+        load = lambda **k: reduce.weld(writer.load_character(a.glb, rest, a.keep_shape, whole=False, fp_filter=fp_body_filter, **k), writer.Character)  # noqa: E731
         hair, body = writer.Character(), ch
         if not a.only:
             try:
@@ -346,23 +385,40 @@ def main():
         head = writer.to_game(writer.mat_point((own if a.own_skeleton else rest)["SKEL_Head"], (0.0, 0.0, 0.0)))
         for level, most in zip(levels, a.triangles):
             levels[level] = reduce.fit(body, hair, most, writer.Character, head)
+        if fp_split_active:
+            ch_head = reduce.weld(writer.load_character(a.glb, rest, a.keep_shape, a.only, skip, whole=False, fp_filter="head"), writer.Character)
+            if a.own_skeleton:
+                move_weights(ch_head, lent)
+            head_into = fewer_bones(ch_head, os.path.join(ROOT, "importer", "data", t["skeleton"]), keep=protected_bones)
+            if head_into:
+                move_weights(ch_head, head_into)
+            head_budgets = tuple(max(2000, min(most, round(most * 0.55))) for most in a.triangles)
+            fphead_levels = {}
+            for level, most in zip(levels, head_budgets):
+                fphead_levels[level] = reduce.fit(ch_head, writer.Character(), most, writer.Character, head)
     if a.into == "head":  # its face data files are made for one vertex count
         ch = levels["+hi"]
         levels = dict.fromkeys(levels, ch)
-    for level, c in levels.items():
-        print(f"  {level or 'base'}: {len(c.positions):,} points, {len(c.triangles):,} triangles")
-        for have, most, unit in ((len(c.positions), 32766, "points"), (len(c.triangles), 65025, "triangles"), (len(c.bones), MOST_BONES, "bones")):
-            if have > most:  # the most in any of the game's own character parts (NOTES.md, size test)
-                raise SystemExit(f"The character has {have:,} {unit}, and the game's own characters stop at {most:,}. Try a simpler version of the model.")
-    tall = [p[2] for p in levels["+hi"].positions]
+    groups_to_check = [("body", levels)]
+    if fphead_levels:
+        groups_to_check.append(("fphead", fphead_levels))
+    for tag, grp in groups_to_check:
+        for level, c in grp.items():
+            print(f"  {tag} {level or 'base'}: {len(c.positions):,} points, {len(c.triangles):,} triangles")
+            for have, most, unit in ((len(c.positions), 32766, "points"), (len(c.triangles), 65025, "triangles"), (len(c.bones), MOST_BONES, "bones")):
+                if have > most:  # the most in any of the game's own character parts (NOTES.md, size test)
+                    raise SystemExit(f"The character has {have:,} {unit}, and the game's own characters stop at {most:,}. Try a simpler version of the model.")
+    tall = [p[2] for p in whole_mesh.positions]
     # a giant fills the screen from further away, so it keeps its better levels for longer
     stretch = min(max((max(tall) - min(tall)) / solid_body.JASON, 1.0), 8.0) if a.glb else 1.0
     entries = {(e["name"], e["type"]): e for e in v.entries() if e.get("name")}
     out_dir = os.path.join(a.mod, *ARCHIVE.split("/"))
     os.makedirs(out_dir, exist_ok=True)
+    if fphead_levels and a.fp_head_out:
+        os.makedirs(a.fp_head_out, exist_ok=True)
 
-    def put(name, ty, virtual, physical):
-        path = os.path.join(out_dir, f"{name}.{ty}")
+    def put(name, ty, virtual, physical, folder=out_dir):
+        path = os.path.join(folder, f"{name}.{ty}")
         open(path, "wb").write(writer.sized(virtual, physical))
         print(f"  {name}.{ty}: virtual {len(virtual):,}, physical {len(physical):,}")
 
@@ -391,14 +447,20 @@ def main():
             data = data[:at] + new + data[at + 4:]
         if a.textures:
             data = plain_material(data, e["virtual"])
+        lvl_key = name[-3:] if name[-3:] in levels else ""
         print(f"{name}.zdd:")
-        virtual, physical = writer.write_part(data, e["virtual"], levels[name[-3:] if name[-3:] in levels else ""],
+        virtual, physical = writer.write_part(data, e["virtual"], levels[lvl_key],
                                               log=lambda s: print("  " + s.strip()), stretch=stretch)
         if a.eye_probe:
             virtual = eye_probe.patch_model(virtual)
         elif a.paired_eye_probe or a.combined_eye_probe:
             virtual = eye_probe.patch_pair(virtual)
         put(name, "zdd", virtual, physical)
+        if fphead_levels and a.fp_head_out:
+            print(f"{name}.zdd (fphead):")
+            fp_v, fp_p = writer.write_part(data, e["virtual"], fphead_levels[lvl_key],
+                                           log=lambda s: print("  " + s.strip()), stretch=stretch)
+            put(name, "zdd", fp_v, fp_p, folder=a.fp_head_out)
     if a.catalogue_eye_probe:
         entry = eye_probe.CATALOGUE
         data = eye_probe.patch_catalogue(v.run("cat", entry))
@@ -499,7 +561,7 @@ def main():
         if off > 1e-3:
             raise SystemExit(f"the skeleton came out {off:.4f} m off")
         if a.body:
-            whole = levels["+hi"]
+            whole = whole_mesh if fp_split_active else levels["+hi"]
             height, half = solid_body.measure(whole, fragment_virt, data, a.target)
             data = solid_body.fit(data, fragment_virt, whole, height, a.target)
             near, size = solid_body.check(data, fragment_virt, whole)

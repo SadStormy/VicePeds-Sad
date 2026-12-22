@@ -150,7 +150,7 @@ bool connected() { return g_api != nullptr; }
 const std::string& missingReason() { return g_missingReason; }
 const char* modVersion() { return (g_api && g_api->modVersion) ? g_api->modVersion : "missing"; }
 
-void tick(Ped player, const std::vector<Ped>& extraPeds) {
+void tick(Ped player, const std::vector<Ped>& extraPeds, bool firstPerson) {
     const Vector3 camPos = CAM::GET_FINAL_RENDERED_CAM_COORD();
     const bool sendRegions = g_api && g_api->beginPedFrame && g_api->submitPedRegion && g_api->endPedFrame && g_preset != VICECEL_PRESET_OFF;
 
@@ -191,7 +191,8 @@ void tick(Ped player, const std::vector<Ped>& extraPeds) {
         }
 
         // 3. Submit projected screen-space region to ViceCel Core D3D12 shader.
-        if (!sendRegions) return;
+        // In First-Person mode, skip the player's own screen-space ellipse so looking down at torso/hands has no seam.
+        if (!sendRegions || (isPlayer && firstPerson)) return;
         if (!prof->hasCel && !prof->hasSss && !prof->hasEmissive && prof->alphaMode == 0) return;
 
         const Vector3 pos = ENTITY::GET_ENTITY_COORDS(ped, TRUE);

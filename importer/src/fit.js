@@ -9,8 +9,15 @@ import { SLOTS, SLOT } from "./bonemap.js";
 import { rest } from "./skeleton.js";
 import { isMissing, placeJoints, splitsFor, split, toShare } from "./placing.js";
 import { serializePhysics } from "./physics.js";
-import { resolveMaterialPreset, serializeMaterials, summarizeCharacterMaterials } from "./materialpresets.js";
+import {
+  compositeAlphaIntoBaseColor,
+  packOrmTexture,
+  resolveMaterialPreset,
+  serializeMaterials,
+  summarizeCharacterMaterials,
+} from "./materialpresets.js";
 import { FACIAL_BONE_TARGETS, serializeFacial, synthesizeFacialRig } from "./facemap.js";
+import { applyFirstPersonTags } from "./firstperson.js";
 
 const SPINE = ["SKEL_Spine_Root", "SKEL_Spine0", "SKEL_Spine1", "SKEL_Spine2", "SKEL_Spine3", "SKEL_Spine4", "SKEL_Spine5", "SKEL_Spine6"];
 const NECK = ["SKEL_Neck0", "SKEL_Neck1", "SKEL_Neck2", "SKEL_Head"];
@@ -219,6 +226,40 @@ function toStandard(m, materialOverrides, meshName = "") {
       s.opacity = 1;
     }
   }
+  // Pack separate roughness/metallic/AO maps (or inverted glossiness) into one glTF ORM texture for lossless GLB export.
+  const needsOrmPack = (s.roughnessMap && s.metalnessMap && s.roughnessMap !== s.metalnessMap)
+    || (s.roughnessMap && res.invertRoughness)
+    || ((s.roughnessMap || s.metalnessMap) && s.aoMap && s.aoMap !== s.roughnessMap);
+  if (needsOrmPack) {
+    const packed = packOrmTexture(THREE, {
+      roughTex: s.roughnessMap,
+      metalTex: s.metalnessMap,
+      aoTex: s.aoMap,
+      invertRoughness: res.invertRoughness,
+      roughFallback: 1.0,
+      metalFallback: s.metalnessMap ? 1.0 : 0.0,
+    });
+    if (packed) {
+      s.roughnessMap = packed;
+      s.metalnessMap = packed;
+    }
+  }
+  // Composite standalone alphaMap into baseColor RGBA because glTF 2.0 drops Three.js material.alphaMap on export.
+  if (s.alphaMap && (res.alphaMode === "MASK" || res.alphaMode === "BLEND" || s.alphaTest > 0 || s.transparent)) {
+    const rgbaTex = compositeAlphaIntoBaseColor(THREE, {
+      colourTex: s.map,
+      alphaTex: s.alphaMap,
+      baseColor: s.color ? [s.color.r, s.color.g, s.color.b] : [1, 1, 1],
+      alphaFromLuma: res.alphaFromLuma,
+      invertAlpha: res.invertAlpha,
+    });
+    if (rgbaTex) {
+      s.map = rgbaTex;
+      if (res.alphaMode === "OPAQUE") {
+        s.alphaTest = res.alphaCutoff ?? 0.5;
+      }
+    }
+  }
   s.userData = { ...(s.userData || {}), vpMaterial: res };
   return s;
 }
@@ -326,17 +367,17 @@ export function fit(src, map, target, options = {}) {
     src.norm.position.set(-k * hipsR.x, target.feetY - k * minY, gp("SKEL_ROOT").z - k * hipsR.z);
     src.norm.updateMatrixWorld(true);
 
-    // 3. Pose the limbs and fingers into the game's rest pose.
-    const aims = [];
+    // 3. Pose the limbs into the game's rest pose, align 3-DOF hand palm normals, then pose fingers.
+    const limbAims = [];
+    const fingerAims = [];
     for (const s of ["L", "R"]) {
-      // A joint the model has no bone for is passed over: the upper arm then points at the hand.
       for (const limb of [["clavicle", "upperArm", "forearm", "hand", map.has(`${s}.middle1`) ? "middle1" : "index1"], ["thigh", "calf", "foot", "toe"]]) {
         const has = limb.map((j) => `${s}.${j}`).filter((j) => map.has(j));
-        for (let n = 0; n + 1 < has.length; n++) aims.push([has[n], has[n + 1]]);
+        for (let n = 0; n + 1 < has.length; n++) limbAims.push([has[n], has[n + 1]]);
       }
       FINGER_KEYS.forEach((f, fi) => {
         const joints = fi === 0 ? [1, 2, 3] : [0, 1, 2, 3];
-        for (let n = 0; n + 1 < joints.length; n++) aims.push([`${s}.${f}${joints[n]}`, `${s}.${f}${joints[n + 1]}`]);
+        for (let n = 0; n + 1 < joints.length; n++) fingerAims.push([`${s}.${f}${joints[n]}`, `${s}.${f}${joints[n + 1]}`]);
       });
     }
     const armTurn = [];
@@ -344,21 +385,76 @@ export function fit(src, map, target, options = {}) {
       for (let p = b.parent; p; p = p.parent) if (p === a) return true;
       return false;
     };
-    for (const [a, b] of aims) {
-      if (!map.has(a) || !map.has(b)) continue;
-      const A = bone(a);
-      const Bb = bone(b);
-      if (!isAncestor(A, Bb)) continue;
-      const ds = worldPos(Bb).sub(worldPos(A));
-      const dt = gp(SLOT.get(b).game).clone().sub(gp(SLOT.get(a).game));
-      if (ds.lengthSq() < 1e-12 || dt.lengthSq() < 1e-12) continue;
-      const q = new THREE.Quaternion().setFromUnitVectors(ds.normalize(), dt.normalize());
-      const wq = A.getWorldQuaternion(new THREE.Quaternion());
-      const pq = A.parent.getWorldQuaternion(new THREE.Quaternion());
-      A.quaternion.copy(pq.invert().multiply(q.multiply(wq)));
-      A.updateMatrixWorld(true);
-      if (a.endsWith(".upperArm")) armTurn.push(THREE.MathUtils.radToDeg(ds.angleTo(dt)));
+    const applyAimList = (list) => {
+      for (const [a, b] of list) {
+        if (!map.has(a) || !map.has(b)) continue;
+        const A = bone(a);
+        const Bb = bone(b);
+        if (!isAncestor(A, Bb)) continue;
+        const ds = worldPos(Bb).sub(worldPos(A));
+        const dt = gp(SLOT.get(b).game).clone().sub(gp(SLOT.get(a).game));
+        if (ds.lengthSq() < 1e-12 || dt.lengthSq() < 1e-12) continue;
+        const q = new THREE.Quaternion().setFromUnitVectors(ds.normalize(), dt.normalize());
+        const wq = A.getWorldQuaternion(new THREE.Quaternion());
+        const pq = A.parent.getWorldQuaternion(new THREE.Quaternion());
+        A.quaternion.copy(pq.invert().multiply(q.multiply(wq)));
+        A.updateMatrixWorld(true);
+        if (a.endsWith(".upperArm")) armTurn.push(THREE.MathUtils.radToDeg(ds.angleTo(dt)));
+      }
+    };
+    applyAimList(limbAims);
+
+    // 3b. 3-DOF Hand Palm-Normal / Wrist-Twist Alignment for natural weapon (gun/knife) and object grip.
+    const handTwistDeg = [];
+    for (const s of ["L", "R"]) {
+      const handSlot = `${s}.hand`;
+      const foreSlot = `${s}.forearm`;
+      const refA = map.has(`${s}.index1`) ? `${s}.index1` : (map.has(`${s}.middle1`) ? `${s}.middle1` : null);
+      const refB = map.has(`${s}.pinky1`) ? `${s}.pinky1` : (map.has(`${s}.ring1`) ? `${s}.ring1` : (map.has(`${s}.thumb1`) ? `${s}.thumb1` : null));
+      if (!map.has(handSlot) || !refA || !refB || refA === refB) continue;
+      const H = bone(handSlot);
+      const A = bone(refA), B = bone(refB);
+      if (!isAncestor(H, A) || !isAncestor(H, B)) continue;
+      const axisSlot = map.has(`${s}.middle1`) ? `${s}.middle1` : refA;
+      const axis = gp(SLOT.get(axisSlot).game).clone().sub(gp(SLOT.get(handSlot).game));
+      if (axis.lengthSq() < 1e-8) continue;
+      axis.normalize();
+      const pH = worldPos(H);
+      const nS = worldPos(A).sub(pH).cross(worldPos(B).sub(pH));
+      const gH = gp(SLOT.get(handSlot).game);
+      const nT = gp(SLOT.get(refA).game).clone().sub(gH).cross(gp(SLOT.get(refB).game).clone().sub(gH));
+      nS.addScaledVector(axis, -nS.dot(axis));
+      nT.addScaledVector(axis, -nT.dot(axis));
+      if (nS.lengthSq() < 1e-10 || nT.lengthSq() < 1e-10) continue;
+      nS.normalize();
+      nT.normalize();
+      const sinA = new THREE.Vector3().crossVectors(nS, nT).dot(axis);
+      const cosA = THREE.MathUtils.clamp(nS.dot(nT), -1, 1);
+      const rawTwist = Math.atan2(sinA, cosA);
+      const maxTwist = THREE.MathUtils.degToRad(45);
+      const twist = THREE.MathUtils.clamp(rawTwist, -maxTwist, maxTwist);
+      if (Math.abs(twist) > THREE.MathUtils.degToRad(2)) {
+        const applyTwist = (Bnode, ang) => {
+          const qt = new THREE.Quaternion().setFromAxisAngle(axis, ang);
+          const wq = Bnode.getWorldQuaternion(new THREE.Quaternion());
+          const pq = Bnode.parent.getWorldQuaternion(new THREE.Quaternion());
+          Bnode.quaternion.copy(pq.invert().multiply(qt.multiply(wq)));
+          Bnode.updateMatrixWorld(true);
+        };
+        if (map.has(foreSlot) && isAncestor(bone(foreSlot), H)) {
+          applyTwist(bone(foreSlot), twist * 0.45);
+          applyTwist(H, twist * 0.55);
+        } else {
+          applyTwist(H, twist);
+        }
+        handTwistDeg.push(Math.abs(THREE.MathUtils.radToDeg(twist)));
+      }
     }
+    applyAimList(fingerAims);
+    if (handTwistDeg.length && Math.max(...handTwistDeg) > 4) {
+      report.push({ level: "info", text: `Aligned palm twist ${Math.max(...handTwistDeg).toFixed(0)}° for natural weapon & object grip` });
+    }
+
     // Posing the legs lifts the feet a little: stand the soles back on the game's floor level.
     let posedMin = Infinity;
     for (const mesh of src.meshes) {
@@ -377,10 +473,8 @@ export function fit(src, map, target, options = {}) {
     // 4. Where the game skeleton's joints go.
     const hips = map.get("hips");
     const head = map.get("head");
-    // A model without a neck bone, whose neck is placed by hand: its spine runs up to the head.
     const neck = map.get("neck") ?? head;
     const pathUp = (from, to) => {
-      // Bones from `from` (inclusive) up to `to` (exclusive), or null if `to` isn't above `from`.
       const out = [];
       for (let i = from; i >= 0; i = src.parent[i]) {
         if (i === to) return out;
@@ -388,8 +482,6 @@ export function fit(src, map, target, options = {}) {
       }
       return null;
     };
-    // The spine runs from the neck down to where it meets the hips: the hips bone itself in most rigs, or
-    // the bone both hang from in GTA-style rigs, where the pelvis and the spine are side by side.
     const aboveHips = new Set();
     for (let i = hips; i >= 0; i = src.parent[i]) aboveHips.add(i);
     let spineBase = -1;
@@ -442,6 +534,137 @@ export function fit(src, map, target, options = {}) {
       }
     }
 
+    // 4b. Hand IK & Weapon/Object Attachment Anchors (PH_*_Hand, WH_*_Hand, CH_*_Hand, IK_*_Hand, HH_*_Hand_Root).
+    const ikOpts = options.ik || {};
+    const gripOffsetMm = Array.isArray(ikOpts.handGripOffsetMm) ? ikOpts.handGripOffsetMm : [0, 0, 0];
+    const userHandScale = THREE.MathUtils.clamp(Number(ikOpts.handScale) || 1.0, 0.5, 1.8);
+    const footSoleOffsetM = THREE.MathUtils.clamp(Number(ikOpts.footSoleOffsetCm) || 0.0, -15, 15) * 0.01;
+    const ikSummary = { handScale: {}, ankleHeight: {}, heelDrop: {} };
+
+    for (const s of ["L", "R"]) {
+      const handName = `SKEL_${s}_Hand`;
+      const foreName = `SKEL_${s}_Forearm`;
+      if (!anchors.has(handName) || !R0.index.has(handName)) continue;
+      const handA = anchors.get(handName);
+      const handG = gp(handName);
+      const handQ = R0.quat[gi(handName)];
+
+      // Estimate hand scale from mapped finger knuckles first; fall back to forearm length (never leg length!).
+      const knuckleRatios = [];
+      const knucklePts = [];
+      for (const fIdx of [1, 2, 3, 4]) {
+        const kn = `SKEL_${s}_Finger${fIdx}1`;
+        if (anchors.has(kn) && R0.index.has(kn)) {
+          const gd = gp(kn).distanceTo(handG);
+          if (gd > 0.015) {
+            knuckleRatios.push(anchors.get(kn).distanceTo(handA) / gd);
+            knucklePts.push(anchors.get(kn));
+          }
+        }
+      }
+      let hScale = 1.0;
+      if (knuckleRatios.length) {
+        hScale = knuckleRatios.reduce((a, b) => a + b, 0) / knuckleRatios.length;
+      } else if (anchors.has(foreName) && R0.index.has(foreName)) {
+        const foreGame = gp(handName).distanceTo(gp(foreName));
+        if (foreGame > 0.05) hScale = anchors.get(handName).distanceTo(anchors.get(foreName)) / foreGame;
+      }
+      hScale = THREE.MathUtils.clamp(hScale * userHandScale, 0.45, 2.2);
+      ikSummary.handScale[s] = +hScale.toFixed(3);
+
+      // Compute palm grip center along GTA VI's PH_*_Hand vector, blended toward real knuckle pocket when present.
+      const phName = `PH_${s}_Hand`;
+      const stockGripVec = R0.index.has(phName) ? gp(phName).clone().sub(handG) : new THREE.Vector3(0.075, 0, 0).applyQuaternion(handQ);
+      const gripCenter = handA.clone().addScaledVector(stockGripVec, hScale);
+      if (knucklePts.length) {
+        const knAvg = knucklePts.reduce((acc, p) => acc.add(p), new THREE.Vector3()).divideScalar(knucklePts.length);
+        const pocket = handA.clone().lerp(knAvg, 0.72);
+        // Project pocket adjustment gently so grip stays aligned with GTA VI's hand axis.
+        gripCenter.lerp(pocket, 0.45);
+      }
+      if (gripOffsetMm.some((v) => Math.abs(Number(v) || 0) > 1e-4)) {
+        const sign = s === "L" ? 1 : -1;
+        const localOff = new THREE.Vector3(
+          (Number(gripOffsetMm[0]) || 0) * 0.001,
+          (Number(gripOffsetMm[1]) || 0) * 0.001 * sign,
+          (Number(gripOffsetMm[2]) || 0) * 0.001,
+        ).applyQuaternion(handQ);
+        gripCenter.add(localOff);
+      }
+
+      for (const attachName of [`PH_${s}_Hand`, `WH_${s}_Hand`, `CH_${s}_Hand`]) {
+        if (R0.index.has(attachName)) setAnchor(attachName, gripCenter);
+      }
+      const ikHand = `IK_${s}_Hand`;
+      if (R0.index.has(ikHand)) {
+        const stockIkOff = gp(ikHand).clone().sub(handG);
+        setAnchor(ikHand, stockIkOff.lengthSq() > 1e-6 ? gripCenter : handA);
+      }
+      const hhRoot = `HH_${s}_Hand_Root`;
+      if (R0.index.has(hhRoot)) {
+        const hhOff = gp(hhRoot).clone().sub(handG).multiplyScalar(hScale);
+        setAnchor(hhRoot, handA.clone().add(hhOff));
+      }
+    }
+
+    // 4c. Foot IK, Heel Height & Exact Ground-Plane (Y = -1.0000) Anchoring (IK_*_Foot, PH_*_Foot, PH_*_GroundReference, PH_*_Heel).
+    const stockIkFootY = R0.index.has("IK_L_Foot") ? gp("IK_L_Foot").y : -1.0;
+    const stockSoleToIk = stockIkFootY - target.feetY;  // ~0.016 m (male) / ~0.0062 m (female)
+    for (const s of ["L", "R"]) {
+      const footName = `SKEL_${s}_Foot`;
+      const toeName = `SKEL_${s}_Toe0`;
+      if (!anchors.has(footName) || !R0.index.has(footName)) continue;
+      const footA = anchors.get(footName);
+      const footG = gp(footName);
+      const ankleDrop = Math.max(0.02, footA.y - target.feetY);
+      const groundIkY = target.feetY + stockSoleToIk + footSoleOffsetM;
+      ikSummary.ankleHeight[s] = +ankleDrop.toFixed(4);
+      ikSummary.heelDrop[s] = +Math.max(0, ankleDrop - (footG.y - target.feetY)).toFixed(4);
+
+      // Horizontal foot length scale (X/Z) separated cleanly from vertical ankle-to-sole drop (Y).
+      let footLenScale = Math.max(0.5, Math.min(2.2, legScale));
+      if (anchors.has(toeName) && R0.index.has(toeName)) {
+        const gHoriz = Math.hypot(gp(toeName).x - footG.x, gp(toeName).z - footG.z);
+        const mHoriz = Math.hypot(anchors.get(toeName).x - footA.x, anchors.get(toeName).z - footA.z);
+        if (gHoriz > 0.03 && mHoriz > 0.02) footLenScale = THREE.MathUtils.clamp(mHoriz / gHoriz, 0.45, 2.2);
+      }
+
+      const placeOnGround = (boneName, yTarget) => {
+        if (!R0.index.has(boneName)) return;
+        const off = gp(boneName).clone().sub(footG);
+        setAnchor(boneName, new THREE.Vector3(footA.x + off.x * footLenScale, yTarget, footA.z + off.z * footLenScale));
+      };
+      placeOnGround(`IK_${s}_Foot`, groundIkY);
+      placeOnGround(`PH_${s}_Foot`, groundIkY);
+      placeOnGround(`PH_${s}_GroundReference`, groundIkY);
+      placeOnGround(`PH_${s}_Heel`, groundIkY);
+      placeOnGround(`PH_${s}_Footwear`, target.feetY + footSoleOffsetM);
+    }
+
+    // 4d. Scale non-SKEL_ROOT eyeline & weapon-aim auxiliary roots proportionally with character height.
+    const headA = anchors.get("SKEL_Head") || where.get("head");
+    const heightRatio = THREE.MathUtils.clamp(height / Math.max(0.5, target.height), 0.25, 6.0);
+    const auxRoots = [
+      ["OH_EyelineDirection_01", headA ? headA.y + 0.07 * heightRatio : null],
+      ["OH_PrimaryAimDirection_01", headA ? headA.y - 0.08 * heightRatio : null],
+      ["OH_SecondaryAimDirection_01", headA ? headA.y - 0.03 * heightRatio : null],
+      ["OH_FocusDirection_01", headA ? headA.y - 0.28 * heightRatio : null],
+      ["OH_TorsoDirection_01", anchors.get("SKEL_Spine3")?.y ?? null],
+      ["OH_HipsDirection_01", hipsP?.y ?? null],
+      ["Camera_Attach_Helper", null],
+    ];
+    for (const [auxName, targetY] of auxRoots) {
+      if (!R0.index.has(auxName)) continue;
+      const gPos = gp(auxName).clone();
+      if (targetY !== null && Number.isFinite(targetY)) {
+        gPos.y = targetY;
+        setAnchor(auxName, gPos);
+      } else if (auxName === "Camera_Attach_Helper" && headA) {
+        gPos.y = (headA.y - gp("SKEL_Head").y);
+        setAnchor(auxName, gPos);
+      }
+    }
+
     // Physics & source facial bones keep their own joint pivots on the fitted GTA VI skeleton.
     const physList = Array.isArray(options.physics) ? options.physics : [];
     const physIndexOf = (p) => (Number.isInteger(p?.sourceIndex) ? p.sourceIndex : p?.srcBone);
@@ -476,9 +699,11 @@ export function fit(src, map, target, options = {}) {
       const found = [];
       const walk = (c) => (anchorAt[c] ? found.push(c) : children[c].forEach(walk));
       children[i].forEach(walk);
+      // Use a 0.008 m threshold for hand descendants so female SKEL_*_Finger20/30 (1.88 cm) are never discarded!
+      const minDist = /^SKEL_[LR]_Hand$/i.test(b.n) ? 0.008 : 0.02;
       const rs = found
         .map((d) => [R0.pos[d].distanceTo(R0.pos[i]), anchorAt[d].distanceTo(anchorAt[i])])
-        .filter(([g]) => g > 0.02)
+        .filter(([g]) => g > minDist)
         .map(([g, n]) => n / g);
       return rs.length ? rs.reduce((a, b) => a + b, 0) / rs.length : null;
     });
@@ -664,6 +889,22 @@ export function fit(src, map, target, options = {}) {
     // 8. Synthesize GTA VI facial bone weights from morph targets when enabled.
     const usedFacialBones = faceMap ? synthesizeFacialRig(root, faceMap, target) : new Set();
 
+    // 9. Bake First-Person vertex-group / mesh-part hiding tags (_VICEPEDS_FP_HIDE) preserving shadows & reflections.
+    const fpSummary = applyFirstPersonTags(root, options.firstPerson, target.bones, target.feetY);
+    const eyeHeightAboveFeet = Math.max(0.3, fpSummary.eyeY - target.feetY);
+    const serializedFirstPerson = {
+      ...fpSummary,
+      eyeHeight: +eyeHeightAboveFeet.toFixed(3),
+    };
+    const serializedIk = {
+      handScale: ikSummary.handScale,
+      ankleHeight: ikSummary.ankleHeight,
+      heelDrop: ikSummary.heelDrop,
+      handGripOffsetMm: gripOffsetMm.map((v) => +(Number(v) || 0).toFixed(1)),
+      userHandScale: +userHandScale.toFixed(2),
+      footSoleOffsetCm: +(footSoleOffsetM * 100).toFixed(2),
+    };
+
     if (zeroCount) report.push({ level: "warn", text: `${zeroCount} vertices had no bone weights: tied to the nearest joint` });
     if (morphs) {
       report.push({
@@ -671,6 +912,12 @@ export function fit(src, map, target, options = {}) {
         text: usedFacialBones.size
           ? `Blend shapes kept on ${morphs} mesh${morphs === 1 ? "" : "es"} and synthesized onto ${usedFacialBones.size} GTA VI facial bone${usedFacialBones.size === 1 ? "" : "s"}`
           : `Blend shapes preserved on ${morphs} mesh${morphs === 1 ? "" : "es"}`,
+      });
+    }
+    if (serializedFirstPerson.enabled) {
+      report.push({
+        level: "ok",
+        text: `First-Person split ready: ${serializedFirstPerson.headTris.toLocaleString()} head/part tris hidden in FP view (shadows & mirror reflections kept)`,
       });
     }
 
@@ -689,6 +936,8 @@ export function fit(src, map, target, options = {}) {
       ...(serializedPhysics.length ? { physics: serializedPhysics } : {}),
       ...(Object.keys(serializedMaterials).length ? { materials: serializedMaterials, materialSummary } : {}),
       ...(serializedFacial ? { facial: serializedFacial } : {}),
+      firstPerson: serializedFirstPerson,
+      ik: serializedIk,
     };
     // Where each joint ended up, and how to say a place as a share of the height (for placing by hand).
     const rootZ = gp("SKEL_ROOT").z;
@@ -696,7 +945,11 @@ export function fit(src, map, target, options = {}) {
     const share = (p) => toShare(p, height, target.feetY, rootZ);
     const restLocal = new Map(outBones.map((b) => [b.name, b.quaternion.clone()]));
     const restPos = new Map(outBones.map((b) => [b.name, b.position.clone()]));
-    return { root, bones: byName, skeleton, meshes, report, height, half: wide * k, restLocal, restPos, anchors: [...anchors.keys()], joints, share, added };
+    return {
+      root, bones: byName, skeleton, meshes, report, height, half: wide * k,
+      restLocal, restPos, anchors: [...anchors.keys()], joints, share, added,
+      firstPerson: serializedFirstPerson, ik: serializedIk,
+    };
   } finally {
     // Leave the original standing upright at the fitted size, but unposed.
     const keep = { p: src.norm.position.clone(), q: src.norm.quaternion.clone(), s: src.norm.scale.clone() };

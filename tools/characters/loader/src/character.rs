@@ -26,6 +26,7 @@ pub struct Character {
     pub source: bool, // carries the importer's .glb
     pub mean: [u8; 3],
     pub model: Vec<u8>,
+    pub fphead: Option<Vec<u8>>,
     pub body: Vec<u8>,
     pub outfit: Vec<u8>,
     pub colour: Image,
@@ -34,10 +35,13 @@ pub struct Character {
     pub physics: serde_json::Value,
     pub facial: serde_json::Value,
     pub materials: serde_json::Value,
+    pub first_person: serde_json::Value,
+    pub ik: serde_json::Value,
 }
 impl Character {
     pub fn ped(&self) -> String { format!("csw_{}_10", self.id) }
     pub fn piece(&self) -> String { format!("csw_{}_piece", self.id) }
+    pub fn fphead_piece(&self) -> String { format!("csw_{}_fphead", self.id) }
     pub fn colour_name(&self) -> String { format!("csw_{}_colour", self.id) }
     pub fn normal_name(&self) -> String { format!("csw_{}_normal", self.id) }
     pub fn shine_name(&self) -> String { format!("csw_{}_shine", self.id) }
@@ -116,6 +120,11 @@ pub fn read(exe: &Exe, path: &Path) -> Result<Character> {
     ensure!(female == (format == FORMAT_WOMAN), "its description doesn't match its format");
     let height = json["height"].as_f64().filter(|h| (0.05..=100.0).contains(h)).unwrap_or(0.0);
     let source = json["parts"]["source"].is_array();
+    let fphead = if json["parts"]["fphead"].is_array() {
+        Some(part("fphead")?)
+    } else {
+        None
+    };
     let shine = if json["parts"]["shine"].is_array() {
         Some(Image::parse(&part("shine")?)?)
     } else {
@@ -124,14 +133,20 @@ pub fn read(exe: &Exe, path: &Path) -> Result<Character> {
     let physics = json.get("physics").cloned().unwrap_or(serde_json::Value::Null);
     let facial = json.get("facial").cloned().unwrap_or(serde_json::Value::Null);
     let materials = json.get("materials").cloned().unwrap_or(serde_json::Value::Null);
+    let first_person = json.get("firstPerson").cloned().unwrap_or(serde_json::Value::Null);
+    let ik = json.get("ik").cloned().unwrap_or(serde_json::Value::Null);
     let c = Character {
         file, name, height, female, source, mean,
-        model: part("model")?, body: part("body")?, outfit: part("outfit")?,
+        model: part("model")?, fphead, body: part("body")?, outfit: part("outfit")?,
         colour: Image::parse(&part("colour")?)?, normal: Image::parse(&part("normal")?)?,
-        shine, physics, facial, materials, id,
+        shine, physics, facial, materials, first_person, ik, id,
     };
     let p = c.piece();
     archive(exe, &c.model, &[(p.clone(), "zdd"), (format!("{p}+hi"), "zdd"), (format!("{p}+lo"), "zdd")]).context("its model")?;
+    if let Some(fph) = &c.fphead {
+        let fh = c.fphead_piece();
+        archive(exe, fph, &[(fh.clone(), "zdd"), (format!("{fh}+hi"), "zdd"), (format!("{fh}+lo"), "zdd")]).context("its first-person head model")?;
+    }
     archive(exe, &c.body, &[(c.body_name(), "zft")]).context("its skeleton")?;
     archive(exe, &c.outfit, &[(c.ped(), "zkit")]).context("its outfit")?;
     Ok(c)
@@ -187,13 +202,15 @@ mod tests {
         let (fmt, meta, start) = parse_header(&raw).unwrap();
         assert_eq!(fmt, FORMAT);
         assert!(meta["parts"]["shine"].is_null());
+        assert!(meta["parts"]["fphead"].is_null());
         assert!(meta.get("physics").is_none());
         assert!(Image::parse(&extract_part(&raw, &meta, start, "colour").unwrap()).is_ok());
     }
 
     #[test]
-    fn v2_character_with_shine_physics_facial_materials_parses() {
+    fn v2_character_with_shine_fphead_physics_facial_materials_parses() {
         let img = make_img1();
+        let fake_fphead = vec![0x5Au8; 64];
         let raw = build_char_blob(
             FORMAT_WOMAN,
             json!({
@@ -203,17 +220,25 @@ mod tests {
                 "height": 1.72,
                 "mean": [200, 180, 170],
                 "physics": [{"bone": "Ponytail_Root", "stiffness": 18.0, "damping": 0.4}],
-                "facial": {"hasFacial": true, "jaw": "FB_Jaw", "eyeL": "FB_L_Eyeball", "eyeR": "FB_R_Eyeball"},
-                "materials": {"Armor": {"preset": "metal", "roughness": 0.25, "metalness": 0.95, "emissive": 0.0}}
+                "facial": {"hasFacial": true, "arkitCount": 52, "jaw": "FB_Jaw", "eyeL": "FB_L_Eyeball", "eyeR": "FB_R_Eyeball"},
+                "materials": {"Armor": {"preset": "metal", "roughness": 0.25, "metalness": 0.95, "emissive": 0.0}},
+                "firstPerson": {"enabled": true, "fpLayer": "eyewear", "eyeY": 1.61, "headTris": 2400, "bodyTris": 9200, "hasFpHead": true},
+                "ik": {"handGripOffsetMm": [4, 0, -2], "handScale": 1.05, "footSoleOffsetCm": 0.5}
             }),
-            &[("colour", img.clone()), ("normal", img.clone()), ("shine", img)],
+            &[("colour", img.clone()), ("normal", img.clone()), ("shine", img), ("fphead", fake_fphead.clone())],
         );
         let (fmt, meta, start) = parse_header(&raw).unwrap();
         assert_eq!(fmt, FORMAT_WOMAN);
         assert!(meta["parts"]["shine"].is_array());
+        assert!(meta["parts"]["fphead"].is_array());
+        assert_eq!(extract_part(&raw, &meta, start, "fphead").unwrap(), fake_fphead);
         assert_eq!(meta["physics"][0]["bone"], "Ponytail_Root");
         assert_eq!(meta["facial"]["jaw"], "FB_Jaw");
+        assert_eq!(meta["facial"]["arkitCount"], 52);
         assert_eq!(meta["materials"]["Armor"]["preset"], "metal");
+        assert_eq!(meta["firstPerson"]["enabled"], true);
+        assert_eq!(meta["firstPerson"]["fpLayer"], "eyewear");
+        assert_eq!(meta["ik"]["footSoleOffsetCm"], 0.5);
         let shine_img = Image::parse(&extract_part(&raw, &meta, start, "shine").unwrap()).unwrap();
         assert_eq!(shine_img.pages, 1);
         assert_eq!(body_name("valkyrie", true).len(), 16);

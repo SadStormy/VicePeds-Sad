@@ -58,14 +58,18 @@ jobs:
           python3 -m py_compile \
             tools/zdd/atlas.py \
             tools/zdd/build.py \
+            tools/zdd/writer.py \
+            tools/zdd/skeleton.py \
             tools/zdd/install.py \
             tools/zdd/material_probe.py \
             tools/zdd/bone_probe.py \
+            tools/zdd/fp_probe.py \
             tools/characters/make.py \
             tools/characters/outfit.py \
             tools/blender/open_blend.py
           python3 tools/zdd/test_atlas_materials.py
           python3 tools/zdd/test_bone_protect.py
+          python3 tools/zdd/test_fp_split.py
 
       - name: Build and test Rust crates
         run: |
@@ -86,6 +90,8 @@ jobs:
           /tmp/jiggletest
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Iplugin/src tests/facialtest.cpp plugin/src/facial.cpp -o /tmp/facialtest
           /tmp/facialtest
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Iplugin/src tests/fptest.cpp plugin/src/firstperson.cpp -o /tmp/fptest
+          /tmp/fptest
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Icelshading/src -Icelshading/include tests/celtest.cpp celshading/src/cel_params.cpp -o /tmp/celtest
           /tmp/celtest
 

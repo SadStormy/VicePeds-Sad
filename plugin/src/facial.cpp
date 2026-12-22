@@ -24,6 +24,7 @@ constexpr float kBlinkCloseEnd = 0.05f;
 constexpr float kSpeechTailSec = 0.30f;
 
 float clampf(float v, float lo, float hi) { return std::max(lo, std::min(hi, v)); }
+float clamp01(float v) { return clampf(v, 0.0f, 1.0f); }
 
 float approach(float cur, float target, float rate, float dt) {
     const float k = 1.0f - std::exp(-rate * dt);
@@ -31,7 +32,6 @@ float approach(float cur, float target, float rate, float dt) {
 }
 
 float nextRand01(uint32_t& state) {
-    // xorshift32 for deterministic, allocation-free blink / micro-saccade timing.
     uint32_t x = state ? state : 0x51A7F3C1u;
     x ^= x << 13;
     x ^= x >> 17;
@@ -40,7 +40,6 @@ float nextRand01(uint32_t& state) {
     return static_cast<float>(x & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
 }
 
-// Tiny zero-dependency JSON reader for facial.json profiles.
 void skipWs(const std::string& s, size_t& i) {
     while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
 }
@@ -168,15 +167,20 @@ PedFaceOutput PedFaceState::step(const FaceProfile& prof, const PedFaceInput& in
     const float h = clampf(dt, 1e-4f, 0.05f);
     time += h;
 
+    float* ak = out.arkit.w;
+
     // Dead ped: closed eyes, slack jaw, neutral brows.
     if (in.dead) {
+        ak[AK_EyeBlinkLeft] = 1.0f;
+        ak[AK_EyeBlinkRight] = 1.0f;
+        ak[AK_JawOpen] = 0.18f;
         out.lidLCloseDeg = 28.0f * prof.blinkAmp;
         out.lidRCloseDeg = 28.0f * prof.blinkAmp;
         out.jawPitchDeg = 4.0f;
         return out;
     }
 
-    // 1. Natural blinking (2.5-6.0s interval, asymmetric 140ms curve: fast shut 50ms, smooth open 90ms).
+    // 1. Natural blinking (2.5-6.0s interval, asymmetric 140ms AU45 curve).
     float blinkWeight = 0.0f;
     if (blinkElapsed >= 0.0f) {
         blinkElapsed += h;
@@ -194,8 +198,10 @@ PedFaceOutput PedFaceState::step(const FaceProfile& prof, const PedFaceInput& in
         blinkCountdown -= h;
         if (blinkCountdown <= 0.0f) blinkElapsed = 0.0f;
     }
+    ak[AK_EyeBlinkLeft] = blinkWeight;
+    ak[AK_EyeBlinkRight] = blinkWeight;
 
-    // 2. Clamped eye gaze + subtle micro-saccades.
+    // 2. Clamped eye gaze (M61-M64) + subtle micro-saccades.
     saccadeTimer -= h;
     if (saccadeTimer <= 0.0f) {
         saccadeTimer = 1.1f + nextRand01(rng) * 2.1f;
@@ -209,7 +215,14 @@ PedFaceOutput PedFaceState::step(const FaceProfile& prof, const PedFaceInput& in
     out.eyeYawDeg = clampf(curGazeYaw, -prof.eyeMaxH, prof.eyeMaxH);
     out.eyePitchDeg = clampf(curGazePitch, -prof.eyeMaxV, prof.eyeMaxV);
 
-    // 3. Mood resolution & smooth blending.
+    const float normH = prof.eyeMaxH > 1e-3f ? clampf(out.eyeYawDeg / prof.eyeMaxH, -1.0f, 1.0f) : 0.0f;
+    const float normV = prof.eyeMaxV > 1e-3f ? clampf(out.eyePitchDeg / prof.eyeMaxV, -1.0f, 1.0f) : 0.0f;
+    if (normH > 0.0f) ak[AK_EyeLookInLeft] = normH, ak[AK_EyeLookOutRight] = normH;
+    else ak[AK_EyeLookOutLeft] = -normH, ak[AK_EyeLookInRight] = -normH;
+    if (normV > 0.0f) ak[AK_EyeLookUpLeft] = normV, ak[AK_EyeLookUpRight] = normV;
+    else ak[AK_EyeLookDownLeft] = -normV, ak[AK_EyeLookDownRight] = -normV;
+
+    // 3. Mood resolution & smooth FACS blending.
     Mood activeMood = in.forcedMood;
     if (activeMood == Mood::Auto) {
         if (in.ragdoll) activeMood = Mood::Pain;
@@ -224,7 +237,36 @@ PedFaceOutput PedFaceState::step(const FaceProfile& prof, const PedFaceInput& in
     wPain = approach(wPain, activeMood == Mood::Pain ? 1.0f : 0.0f, 10.0f, h);
     wFocused = approach(wFocused, activeMood == Mood::Focused ? 1.0f : 0.0f, 5.0f, h);
 
-    // 4. Co-articulated multi-syllable lip-sync envelope when speaking or in a cutscene dialogue.
+    // Populate ARKit 52 FACS weights from mood Action Units.
+    ak[AK_BrowInnerUp] = clamp01(wSurprised * 0.85f + wSad * 0.72f + wHappy * 0.18f);
+    ak[AK_BrowOuterUpLeft] = clamp01(wSurprised * 0.85f + wHappy * 0.22f);
+    ak[AK_BrowOuterUpRight] = ak[AK_BrowOuterUpLeft];
+    ak[AK_BrowDownLeft] = clamp01(wAngry * 0.88f + wFocused * 0.48f + wPain * 0.72f);
+    ak[AK_BrowDownRight] = ak[AK_BrowDownLeft];
+
+    ak[AK_EyeSquintLeft] = clamp01(wHappy * 0.28f + wAngry * 0.38f + wPain * 0.68f + wFocused * 0.22f);
+    ak[AK_EyeSquintRight] = ak[AK_EyeSquintLeft];
+    ak[AK_EyeWideLeft] = clamp01(wSurprised * 0.85f);
+    ak[AK_EyeWideRight] = ak[AK_EyeWideLeft];
+
+    ak[AK_CheekSquintLeft] = clamp01(wHappy * 0.65f + wPain * 0.45f);
+    ak[AK_CheekSquintRight] = ak[AK_CheekSquintLeft];
+    ak[AK_NoseSneerLeft] = clamp01(wAngry * 0.55f + wPain * 0.70f);
+    ak[AK_NoseSneerRight] = ak[AK_NoseSneerLeft];
+    ak[AK_CheekPuff] = clamp01(in.speed > 6.5f ? 0.15f : 0.0f);
+
+    ak[AK_MouthSmileLeft] = clamp01(wHappy * 0.90f);
+    ak[AK_MouthSmileRight] = ak[AK_MouthSmileLeft];
+    ak[AK_MouthDimpleLeft] = clamp01(wHappy * 0.40f);
+    ak[AK_MouthDimpleRight] = ak[AK_MouthDimpleLeft];
+    ak[AK_MouthFrownLeft] = clamp01(wSad * 0.78f + wAngry * 0.45f + wPain * 0.55f);
+    ak[AK_MouthFrownRight] = ak[AK_MouthFrownLeft];
+    ak[AK_MouthPressLeft] = clamp01(wAngry * 0.45f + wFocused * 0.35f);
+    ak[AK_MouthPressRight] = ak[AK_MouthPressLeft];
+    ak[AK_MouthShrugLower] = clamp01(wSad * 0.45f + wAngry * 0.25f);
+    ak[AK_MouthShrugUpper] = clamp01(wAngry * 0.25f + wPain * 0.35f);
+
+    // 4. Multi-phoneme ARKit lip-sync when speaking or in cutscene dialogue.
     if (in.speaking) {
         speechTail = kSpeechTailSec;
     } else if (speechTail > 0.0f) {
@@ -235,40 +277,82 @@ PedFaceOutput PedFaceState::step(const FaceProfile& prof, const PedFaceInput& in
     if (speechTail > 0.0f) {
         speechTime += h;
         const float tailGain = in.speaking ? 1.0f : (speechTail / kSpeechTailSec);
-        // 3.8-6.2 Hz syllable cadence modulated by phrasing envelope (avoids robotic sine flap).
         const float phrase = 0.55f + 0.45f * std::sin(speechTime * 2.1f);
         const float sylA = std::sin(speechTime * 15.5f);
         const float sylB = std::sin(speechTime * 9.7f + 1.3f);
         const float sylC = std::sin(speechTime * 21.3f + 0.6f);
-        const float raw = clampf(0.48f + 0.34f * sylA + 0.24f * sylB + 0.14f * sylC, 0.0f, 1.0f);
+        const float raw = clamp01(0.48f + 0.34f * sylA + 0.24f * sylB + 0.14f * sylC);
         const float gate = phrase > 0.22f ? raw : raw * 0.2f;
         targetJaw = gate * tailGain * prof.lipAmp;
         spread = (0.5f * std::sin(speechTime * 6.3f + 0.9f) + 0.5f) * gate * tailGain;
+
+        const float round = clamp01(0.5f * std::sin(speechTime * 5.1f + 2.2f) + 0.5f) * gate * tailGain;
+        const float pucker = clamp01(0.5f * std::sin(speechTime * 7.4f + 0.4f) + 0.5f) * gate * tailGain;
+        const float bilabial = gate < 0.14f ? (1.0f - gate / 0.14f) * 0.55f * tailGain : 0.0f;
+        const float jawSide = std::sin(speechTime * 4.2f) * 0.18f * gate * tailGain;
+
+        ak[AK_MouthFunnel] = clamp01(round * 0.78f);
+        ak[AK_MouthPucker] = clamp01(pucker * 0.62f);
+        ak[AK_MouthClose] = clamp01(bilabial);
+        ak[AK_MouthRollLower] = clamp01(bilabial * 0.45f);
+        ak[AK_MouthRollUpper] = clamp01(bilabial * 0.35f);
+        ak[AK_MouthStretchLeft] = clamp01(ak[AK_MouthStretchLeft] + spread * 0.60f);
+        ak[AK_MouthStretchRight] = clamp01(ak[AK_MouthStretchRight] + spread * 0.60f);
+        ak[AK_MouthUpperUpLeft] = clamp01(ak[AK_MouthUpperUpLeft] + spread * 0.38f);
+        ak[AK_MouthUpperUpRight] = clamp01(ak[AK_MouthUpperUpRight] + spread * 0.38f);
+        ak[AK_MouthLowerDownLeft] = clamp01(ak[AK_MouthLowerDownLeft] + targetJaw * 0.58f);
+        ak[AK_MouthLowerDownRight] = clamp01(ak[AK_MouthLowerDownRight] + targetJaw * 0.58f);
+        ak[AK_JawForward] = clamp01(round * 0.25f);
+        if (jawSide > 0.0f) ak[AK_JawLeft] = jawSide;
+        else ak[AK_JawRight] = -jawSide;
+        ak[AK_TongueOut] = clamp01(gate * 0.18f * tailGain);
+        ak[AK_BrowInnerUp] = clamp01(ak[AK_BrowInnerUp] + targetJaw * (in.cutscene ? 0.32f : 0.18f));
     }
     jawEnv = approach(jawEnv, targetJaw, 18.0f, h);
 
-    // Combine lip-sync jaw opening with expression jaw contribution (e.g. Surprised / Pain).
-    const float exprJaw = wSurprised * 0.45f + wPain * 0.35f + wAngry * 0.12f;
-    const float finalJaw = clampf(std::max(jawEnv, exprJaw), 0.0f, 1.0f);
-    out.jawPitchDeg = finalJaw * clampf(prof.jawMaxDeg, 8.0f, 36.0f);
+    // Combine lip-sync jaw opening with expression jaw contribution (AU26/27).
+    const float exprJaw = wSurprised * 0.48f + wPain * 0.38f + wAngry * 0.12f;
+    ak[AK_JawOpen] = clamp01(std::max(jawEnv, exprJaw));
+
+    // ---- Project 52 ARKit FACS weights onto all 19 GTA VI facial bone angles ----
+    out.jawPitchDeg = ak[AK_JawOpen] * clampf(prof.jawMaxDeg, 8.0f, 36.0f);
+    out.jawYawDeg = (ak[AK_JawLeft] - ak[AK_JawRight]) * 7.0f;
     out.jawRollDeg = (in.speaking ? std::sin(speechTime * 4.2f) * 1.2f * jawEnv : 0.0f);
+    out.chinPitchDeg = -(ak[AK_MouthShrugLower] * 8.0f + ak[AK_MouthClose] * 3.0f);
 
-    // Eyelids combine natural blink + squint from Happy/Angry/Pain + wide-open for Surprised.
-    const float squint = wHappy * 0.22f + wAngry * 0.28f + wPain * 0.55f + wFocused * 0.15f - wSurprised * 0.18f;
-    const float lidVal = clampf(std::max(blinkWeight, squint), -0.2f, 1.0f);
-    out.lidLCloseDeg = lidVal * 28.0f * prof.blinkAmp;
-    out.lidRCloseDeg = lidVal * 28.0f * prof.blinkAmp;
+    // Eyelids combine AU45 blink + AU7 squint - AU5 wide + anatomical AU64/M63 downward gaze lid follow.
+    const float gazeLidL = ak[AK_EyeLookDownLeft] * 0.16f - ak[AK_EyeLookUpLeft] * 0.08f;
+    const float gazeLidR = ak[AK_EyeLookDownRight] * 0.16f - ak[AK_EyeLookUpRight] * 0.08f;
+    const float lidValL = clampf(std::max(ak[AK_EyeBlinkLeft], ak[AK_EyeSquintLeft] * 0.72f + gazeLidL - ak[AK_EyeWideLeft] * 0.28f), -0.25f, 1.0f);
+    const float lidValR = clampf(std::max(ak[AK_EyeBlinkRight], ak[AK_EyeSquintRight] * 0.72f + gazeLidR - ak[AK_EyeWideRight] * 0.28f), -0.25f, 1.0f);
+    out.lidLCloseDeg = lidValL * 28.0f * prof.blinkAmp;
+    out.lidRCloseDeg = lidValR * 28.0f * prof.blinkAmp;
 
-    // Eyebrows: speech accent + mood.
-    const float speechBrow = jawEnv * (in.cutscene ? 3.5f : 2.0f);
-    out.browPitchDeg = clampf(
-        -wSurprised * 11.0f - wHappy * 3.0f - speechBrow + wAngry * 9.0f + wFocused * 4.5f + wPain * 7.5f + wSad * 2.5f,
-        -15.0f, 15.0f);
-    out.browRollDeg = clampf(wSad * 8.0f - wAngry * 7.0f + wSurprised * 3.0f, -12.0f, 12.0f);
+    // Eyebrows (inner AU1/AU4 + outer AU2).
+    const float browDownAvg = 0.5f * (ak[AK_BrowDownLeft] + ak[AK_BrowDownRight]);
+    const float browOutAvg = 0.5f * (ak[AK_BrowOuterUpLeft] + ak[AK_BrowOuterUpRight]);
+    out.browPitchDeg = clampf(browDownAvg * 10.5f - ak[AK_BrowInnerUp] * 11.0f, -15.0f, 15.0f);
+    out.browRollDeg = clampf(wSad * 8.0f - browDownAvg * 7.0f + ak[AK_BrowInnerUp] * 3.0f, -12.0f, 12.0f);
+    out.browOutPitchDeg = clampf(browDownAvg * 6.5f - browOutAvg * 11.0f, -14.0f, 12.0f);
 
-    // Lip corners: smile / frown + viseme width.
-    out.lipSmileDeg = clampf(wHappy * 12.0f - wSad * 8.0f - wAngry * 6.0f - wPain * 7.0f + spread * 4.0f, -14.0f, 14.0f);
-    out.lipSpreadDeg = clampf(wHappy * 6.0f + spread * 5.0f + wPain * 4.0f, -10.0f, 12.0f);
+    // Upper & lower lips + corners.
+    out.lipUpperPitchDeg = clampf(-(ak[AK_MouthFunnel] * 7.5f + ak[AK_MouthPucker] * 6.0f + ak[AK_MouthShrugUpper] * 5.0f) + ak[AK_MouthRollUpper] * 5.0f, -12.0f, 10.0f);
+    out.lipUpperLPitchDeg = clampf(-(ak[AK_MouthUpperUpLeft] * 9.0f + ak[AK_NoseSneerLeft] * 3.5f), -12.0f, 6.0f);
+    out.lipUpperRPitchDeg = clampf(-(ak[AK_MouthUpperUpRight] * 9.0f + ak[AK_NoseSneerRight] * 3.5f), -12.0f, 6.0f);
+    out.lipLowerPitchDeg = clampf((ak[AK_MouthLowerDownLeft] + ak[AK_MouthLowerDownRight]) * 4.5f - ak[AK_MouthClose] * 6.0f - ak[AK_MouthRollLower] * 4.0f, -10.0f, 12.0f);
+
+    const float smileAvg = 0.5f * (ak[AK_MouthSmileLeft] + ak[AK_MouthSmileRight]);
+    const float frownAvg = 0.5f * (ak[AK_MouthFrownLeft] + ak[AK_MouthFrownRight]);
+    const float stretchAvg = 0.5f * (ak[AK_MouthStretchLeft] + ak[AK_MouthStretchRight]);
+    const float dimpleAvg = 0.5f * (ak[AK_MouthDimpleLeft] + ak[AK_MouthDimpleRight]);
+    out.lipSmileDeg = clampf(smileAvg * 13.0f - frownAvg * 10.0f + stretchAvg * 3.5f, -14.0f, 14.0f);
+    out.lipSpreadDeg = clampf(smileAvg * 6.0f + stretchAvg * 7.5f + dimpleAvg * 4.0f - ak[AK_MouthPucker] * 6.0f, -10.0f, 12.0f);
+
+    // Cheeks, nose sneer, tongue.
+    out.cheekLiftDeg = clampf(-0.5f * (ak[AK_CheekSquintLeft] + ak[AK_CheekSquintRight]) * 9.0f, -10.0f, 6.0f);
+    out.cheekPuffDeg = clampf(ak[AK_CheekPuff] * 10.0f, 0.0f, 12.0f);
+    out.noseSneerDeg = clampf(-0.5f * (ak[AK_NoseSneerLeft] + ak[AK_NoseSneerRight]) * 9.5f, -12.0f, 4.0f);
+    out.tongueOutDeg = clampf(ak[AK_TongueOut] * 22.0f, 0.0f, 25.0f);
 
     return out;
 }
@@ -307,10 +391,15 @@ std::vector<FaceProfile> parseProfilesJson(const std::string& s) {
                 if (i >= s.size() || s[i] != ':') break;
                 ++i;
                 std::string sv;
+                float num = 0.0f;
                 if (field == "hasFacial") {
                     readBool(s, i, prof.hasFacial);
+                } else if (field == "arkitCount" && readNumber(s, i, num)) {
+                    prof.arkitCount = std::clamp(static_cast<int>(num), 0, 52);
                 } else if (field == "jaw" && readString(s, i, sv)) {
                     prof.jawTag = tagIfNamed(sv);
+                } else if (field == "chin" && readString(s, i, sv)) {
+                    prof.chinTag = tagIfNamed(sv);
                 } else if (field == "eyeL" && readString(s, i, sv)) {
                     prof.eyeLTag = tagIfNamed(sv);
                 } else if (field == "eyeR" && readString(s, i, sv)) {
@@ -323,10 +412,30 @@ std::vector<FaceProfile> parseProfilesJson(const std::string& s) {
                     prof.browLTag = tagIfNamed(sv);
                 } else if (field == "browR" && readString(s, i, sv)) {
                     prof.browRTag = tagIfNamed(sv);
+                } else if (field == "browOutL" && readString(s, i, sv)) {
+                    prof.browOutLTag = tagIfNamed(sv);
+                } else if (field == "browOutR" && readString(s, i, sv)) {
+                    prof.browOutRTag = tagIfNamed(sv);
+                } else if (field == "lipUpper" && readString(s, i, sv)) {
+                    prof.lipUpperTag = tagIfNamed(sv);
+                } else if (field == "lipUpperL" && readString(s, i, sv)) {
+                    prof.lipUpperLTag = tagIfNamed(sv);
+                } else if (field == "lipUpperR" && readString(s, i, sv)) {
+                    prof.lipUpperRTag = tagIfNamed(sv);
+                } else if (field == "lipLower" && readString(s, i, sv)) {
+                    prof.lipLowerTag = tagIfNamed(sv);
                 } else if (field == "lipCornerL" && readString(s, i, sv)) {
                     prof.lipLTag = tagIfNamed(sv);
                 } else if (field == "lipCornerR" && readString(s, i, sv)) {
                     prof.lipRTag = tagIfNamed(sv);
+                } else if (field == "cheekL" && readString(s, i, sv)) {
+                    prof.cheekLTag = tagIfNamed(sv);
+                } else if (field == "cheekR" && readString(s, i, sv)) {
+                    prof.cheekRTag = tagIfNamed(sv);
+                } else if (field == "nose" && readString(s, i, sv)) {
+                    prof.noseTag = tagIfNamed(sv);
+                } else if (field == "tongue" && readString(s, i, sv)) {
+                    prof.tongueTag = tagIfNamed(sv);
                 } else if (field == "jawMaxDeg") {
                     readNumber(s, i, prof.jawMaxDeg);
                 } else if (field == "eyeMaxH") {
@@ -343,8 +452,10 @@ std::vector<FaceProfile> parseProfilesJson(const std::string& s) {
                 skipWs(s, i);
                 if (i < s.size() && s[i] == ',') ++i;
             }
-            const bool anyTag = prof.jawTag || prof.eyeLTag || prof.eyeRTag || prof.lidLTag || prof.lidRTag ||
-                                prof.browLTag || prof.browRTag || prof.lipLTag || prof.lipRTag;
+            const bool anyTag = prof.jawTag || prof.chinTag || prof.eyeLTag || prof.eyeRTag || prof.lidLTag || prof.lidRTag ||
+                                prof.browLTag || prof.browRTag || prof.browOutLTag || prof.browOutRTag ||
+                                prof.lipUpperTag || prof.lipUpperLTag || prof.lipUpperRTag || prof.lipLowerTag ||
+                                prof.lipLTag || prof.lipRTag || prof.cheekLTag || prof.cheekRTag || prof.noseTag || prof.tongueTag;
             if (prof.hasFacial || anyTag) {
                 prof.hasFacial = true;
                 out.push_back(std::move(prof));
@@ -429,14 +540,12 @@ void computeGazeToPoint(const Vector3& pedPos, float headingDeg, const Vector3& 
         yawDeg = pitchDeg = 0.0f;
         return;
     }
-    // GTA VI heading: 0 deg = +Y (North), +90 deg = -X (West).
     const float rad = headingDeg * (kPi / 180.0f);
     const float fwdX = -std::sin(rad), fwdY = std::cos(rad);
     const float rightX = std::cos(rad), rightY = std::sin(rad);
     const float dotFwd = dx * fwdX + dy * fwdY;
     const float dotRight = dx * rightX + dy * rightY;
     if (dotFwd <= 0.0f) {
-        // Target is behind the ped -> look straight ahead rather than rolling eyes backwards.
         yawDeg = pitchDeg = 0.0f;
         return;
     }
@@ -444,7 +553,7 @@ void computeGazeToPoint(const Vector3& pedPos, float headingDeg, const Vector3& 
     pitchDeg = std::atan2(dz, horiz) * (180.0f / kPi);
 }
 
-void stepPed(Ped ped, bool isPlayer, const Vector3& camPos, float dt, bone_budget::Allocator& budget) {
+void stepPed(Ped ped, bool isPlayer, const Vector3& camPos, float dt, bone_budget::Allocator& budget, bool firstPerson) {
     if (!ped.valid() || !ENTITY::DOES_ENTITY_EXIST(ped)) return;
     const uint64_t model = vh::invoke<uint64_t>(0x6DEF2C9A2589560Cull, ped);  // GET_ENTITY_MODEL (64-bit)
     const FaceProfile* prof = findProfile(model);
@@ -453,7 +562,7 @@ void stepPed(Ped ped, bool isPlayer, const Vector3& camPos, float dt, bone_budge
     const Vector3 pos = ENTITY::GET_ENTITY_COORDS(ped, TRUE);
     const float dx = pos.x - camPos.x, dy = pos.y - camPos.y, dz = pos.z - camPos.z;
     const float distSq = dx * dx + dy * dy + dz * dz;
-    if (!isPlayer && distSq > 25.0f * 25.0f) return;  // skip distant NPCs
+    if (!isPlayer && distSq > 25.0f * 25.0f) return;
 
     PedFaceInput in{};
     bool watchedCutscene = false;
@@ -466,6 +575,7 @@ void stepPed(Ped ped, bool isPlayer, const Vector3& camPos, float dt, bone_budge
     in.shooting = PED::IS_PED_SHOOTING(ped) != FALSE;
     in.ragdoll = PED::IS_PED_RAGDOLL(ped) != FALSE;
     in.dead = PED::IS_PED_DEAD_OR_DYING(ped, TRUE) != FALSE || ENTITY::IS_ENTITY_DEAD(ped) != FALSE;
+    in.firstPerson = isPlayer && firstPerson;
     in.speed = ENTITY::GET_ENTITY_SPEED(ped);
     in.forcedMood = isPlayer ? g_moodOverride : Mood::Auto;
 
@@ -480,15 +590,18 @@ void stepPed(Ped ped, bool isPlayer, const Vector3& camPos, float dt, bone_budge
     }
     const PedFaceOutput out = it->second.step(*prof, in, dt);
     const bone_budget::Priority prio = isPlayer ? bone_budget::Priority::PlayerFacial : bone_budget::Priority::NpcFacial;
+    const bool detailed = isPlayer || distSq < 10.0f * 10.0f;
 
     auto submitRot = [&](int tag, float rx, float ry, float rz) {
         if (!tag) return;
-        if (std::fabs(rx) < 0.05f && std::fabs(ry) < 0.05f && std::fabs(rz) < 0.05f) return;
+        const float mag = std::fabs(rx) + std::fabs(ry) + std::fabs(rz);
+        if (mag < 0.08f) return;  // dynamic zero-delta pruning keeps ViceHook bone budget lean
         bone_budget::Request req{};
         req.ped = ped;
         req.boneTag = tag;
         req.priority = prio;
         req.distanceSq = distSq;
+        req.activityScore = mag;
         req.hasRot = true;
         req.rx = rx;
         req.ry = ry;
@@ -496,7 +609,8 @@ void stepPed(Ped ped, bool isPlayer, const Vector3& camPos, float dt, bone_budge
         budget.submit(req);
     };
 
-    submitRot(prof->jawTag, out.jawPitchDeg, 0.0f, out.jawRollDeg);
+    // Primary expressive bones (always submitted when moving, including for mirror reflections in FP).
+    submitRot(prof->jawTag, out.jawPitchDeg, out.jawYawDeg, out.jawRollDeg);
     submitRot(prof->eyeLTag, -out.eyePitchDeg, out.eyeYawDeg, 0.0f);
     submitRot(prof->eyeRTag, -out.eyePitchDeg, out.eyeYawDeg, 0.0f);
     submitRot(prof->lidLTag, out.lidLCloseDeg, 0.0f, 0.0f);
@@ -505,6 +619,21 @@ void stepPed(Ped ped, bool isPlayer, const Vector3& camPos, float dt, bone_budge
     submitRot(prof->browRTag, out.browPitchDeg, 0.0f, -out.browRollDeg);
     submitRot(prof->lipLTag, -out.lipSmileDeg * 0.7f, 0.0f, out.lipSpreadDeg);
     submitRot(prof->lipRTag, -out.lipSmileDeg * 0.7f, 0.0f, -out.lipSpreadDeg);
+
+    // Secondary ARKit 52 FACS detail bones (close-up / player / cutscene).
+    if (detailed) {
+        submitRot(prof->chinTag, out.chinPitchDeg, 0.0f, 0.0f);
+        submitRot(prof->browOutLTag, out.browOutPitchDeg, 0.0f, 0.0f);
+        submitRot(prof->browOutRTag, out.browOutPitchDeg, 0.0f, 0.0f);
+        submitRot(prof->lipUpperTag, out.lipUpperPitchDeg, 0.0f, 0.0f);
+        submitRot(prof->lipUpperLTag, out.lipUpperLPitchDeg, 0.0f, 0.0f);
+        submitRot(prof->lipUpperRTag, out.lipUpperRPitchDeg, 0.0f, 0.0f);
+        submitRot(prof->lipLowerTag, out.lipLowerPitchDeg, 0.0f, 0.0f);
+        submitRot(prof->cheekLTag, out.cheekLiftDeg, 0.0f, out.cheekPuffDeg);
+        submitRot(prof->cheekRTag, out.cheekLiftDeg, 0.0f, -out.cheekPuffDeg);
+        submitRot(prof->noseTag, out.noseSneerDeg, 0.0f, 0.0f);
+        submitRot(prof->tongueTag, out.tongueOutDeg, 0.0f, 0.0f);
+    }
 }
 }  // namespace
 
@@ -537,18 +666,16 @@ void setMode(int m) {
 }
 
 int mode() { return g_mode; }
-
 void setMoodOverride(Mood m) { g_moodOverride = m; }
-
 Mood moodOverride() { return g_moodOverride; }
 
-void tick(Ped player, const std::vector<Ped>& npcs, float dt, bone_budget::Allocator& budget) {
+void tick(Ped player, const std::vector<Ped>& npcs, float dt, bone_budget::Allocator& budget, bool firstPerson) {
     if (g_mode == 0 || g_profiles.empty() || !vh_ext::hasBoneRotation()) return;
     const Vector3 camPos = CAM::GET_FINAL_RENDERED_CAM_COORD();
-    stepPed(player, true, camPos, dt, budget);
+    stepPed(player, true, camPos, dt, budget, firstPerson);
     if (g_mode >= 2) {
         for (const Ped& npc : npcs) {
-            if (npc != player) stepPed(npc, false, camPos, dt, budget);
+            if (npc != player) stepPed(npc, false, camPos, dt, budget, false);
         }
     }
 }

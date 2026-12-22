@@ -9,6 +9,8 @@ import { autoMap } from "../src/bonemap.js";
 import { fit } from "../src/fit.js";
 import { TARGETS, rest } from "../src/skeleton.js";
 import {
+  ARKIT_52,
+  ARKIT_PRESETS,
   FACIAL_BONE_TARGETS,
   autoFaceMap,
   synthesizeFacialRig,
@@ -20,29 +22,33 @@ globalThis.self = globalThis;
 let bad = 0;
 const check = (ok, what) => (ok ? console.log("ok  ", what) : (bad++, console.log("FAIL", what)));
 
-// 1. All canonical GTA VI facial target bones exist in both male and female skeletons.
+// 1. All 52 canonical Apple ARKit blendshapes + all 19 canonical GTA VI facial target bones exist.
+check(ARKIT_52.length === 52 && new Set(ARKIT_52.map((c) => c.id)).size === 52, `ARKIT_52 defines all 52 unique Apple ARKit FACS blendshapes`);
+check(Object.keys(FACIAL_BONE_TARGETS).length >= 19, `FACIAL_BONE_TARGETS defines ${Object.keys(FACIAL_BONE_TARGETS).length} GTA VI facial bones`);
 for (const kind of ["male", "female"]) {
   const idx = rest(TARGETS[kind]).index;
   const missing = Object.values(FACIAL_BONE_TARGETS).filter((n) => !idx.has(n));
   check(missing.length === 0, `${kind} skeleton contains all ${Object.keys(FACIAL_BONE_TARGETS).length} FACIAL_BONE_TARGETS (missing: ${missing.join(",")})`);
 }
 
-// 2. autoFaceMap detects ARKit, VRM expressions, VRChat, MMD Japanese, and source facial bones.
+// 2. autoFaceMap detects ALL 52 ARKit blendshapes, VRM expressions, VRChat, MMD Japanese, and source facial bones.
 const mockSrc = (morphNames, boneNames = [], vrmExpressions = {}) => ({
   meshes: [{ morphTargetDictionary: Object.fromEntries(morphNames.map((n, i) => [n, i])) }],
   bones: boneNames.map((name) => ({ name })),
   vrmExpressions,
 });
 
-const arkit = autoFaceMap(mockSrc(["jawOpen", "eyeBlinkLeft", "eyeBlinkRight", "mouthSmileLeft", "browInnerUp", "eyeLookUpLeft"]));
+const all52Names = ARKIT_52.map((c) => c.id);
+const fullArkit = autoFaceMap(mockSrc(all52Names));
+check(fullArkit.arkit.size === 52, `autoFaceMap auto-matches 52 / 52 canonical ARKit blendshapes (got ${fullArkit.arkit.size})`);
 check(
-  arkit.morphs.get("jawOpen")?.includes("jawOpen") &&
-    arkit.morphs.get("blinkL")?.includes("eyeBlinkLeft") &&
-    arkit.morphs.get("blinkR")?.includes("eyeBlinkRight") &&
-    arkit.morphs.get("mouthSmile")?.includes("mouthSmileLeft") &&
-    arkit.morphs.get("browUp")?.includes("browInnerUp") &&
-    arkit.morphs.get("eyeLookUp")?.includes("eyeLookUpLeft"),
-  "autoFaceMap matches ARKit 52 blendshape names",
+  fullArkit.morphs.get("jawOpen")?.includes("jawOpen") &&
+    fullArkit.morphs.get("blinkL")?.includes("eyeBlinkLeft") &&
+    fullArkit.morphs.get("blinkR")?.includes("eyeBlinkRight") &&
+    fullArkit.morphs.get("mouthSmile")?.includes("mouthSmileLeft") &&
+    fullArkit.morphs.get("browUp")?.includes("browInnerUp") &&
+    fullArkit.morphs.get("eyeLookUp")?.includes("eyeLookUpLeft"),
+  "autoFaceMap populates legacy channels alongside full ARKit 52 map",
 );
 
 const vrm = autoFaceMap(
@@ -192,17 +198,18 @@ check(maxWeightErr < 1e-3, `skin weights remain normalized after facial synthesi
 const embedded = fitted.root.userData.characterswap.facial;
 check(
   embedded?.hasFacial === true &&
+    embedded.arkitCount >= 4 &&
     embedded.keepMouth === true &&
     embedded.jaw === "FB_Jaw" &&
     embedded.lidL === "FB_Retargeting_L_EyeLid" &&
     embedded.lidR === "FB_Retargeting_R_EyeLid" &&
     embedded.jawMaxDeg >= 12 &&
     embedded.jawMaxDeg <= 34,
-  `root.userData.characterswap.facial serialized with calibrated jawMaxDeg=${embedded?.jawMaxDeg}`,
+  `root.userData.characterswap.facial serialized with arkitCount=${embedded?.arkitCount}, jawMaxDeg=${embedded?.jawMaxDeg}`,
 );
 check(serializeFacial(null) === null, "serializeFacial(null) returns null");
 
-// 4. FacialPreview drives morphTargetInfluences + GTA VI facial bones and resets cleanly.
+// 4. FacialPreview drives morphTargetInfluences + ARKit FACS presets + GTA VI facial bones and resets cleanly.
 const preview = new FacialPreview();
 preview.attach(fitted.root, faceMap);
 const jawBone = fitted.bones.get("FB_Jaw");
@@ -214,6 +221,11 @@ const manualDeg = THREE.MathUtils.radToDeg(jawBone.quaternion.angleTo(restJawQ))
 check(fMesh.morphTargetInfluences[0] >= 0.79 && manualDeg > 5, `FacialPreview manual jawOpen drives morph (${fMesh.morphTargetInfluences[0].toFixed(2)}) & FB_Jaw (${manualDeg.toFixed(1)} deg)`);
 
 preview.setManual("jawOpen", 0);
+preview.setPreset("surprised");
+preview.step(1 / 60);
+check(Object.keys(ARKIT_PRESETS).length >= 6 && fMesh.morphTargetInfluences[0] > 0.4, "FacialPreview FACS preset ('surprised') drives ARKit jawOpen morph");
+preview.setPreset("neutral");
+
 preview.setSpeaking(true);
 let maxSpeechJaw = 0;
 for (let s = 0; s < 40; s++) {

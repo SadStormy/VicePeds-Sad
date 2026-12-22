@@ -123,6 +123,7 @@ CAMERA = os.path.join(os.path.dirname(RPF), "VicePeds.camera")
 PHYSICS_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.physics.json")
 FACIAL_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.facial.json")
 MATERIAL_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.materials.json")
+FIRSTPERSON_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.firstperson.json")
 
 
 def camera_profile(entry):
@@ -210,9 +211,9 @@ def summarize_materials(info):
 
 
 def write_runtime_profiles(entry):
-    """Write Jason/Lucia runtime profiles (physics, facial, materials) alongside VicePeds.camera."""
+    """Write Jason/Lucia runtime profiles (physics, facial, materials, firstperson) alongside VicePeds.camera."""
     slots = slots_of(entry)
-    phys, face, mats = {}, {}, {}
+    phys, face, mats, fp = {}, {}, {}, {}
     for t, meta in slots.items():
         glb = source(meta)
         info = {}
@@ -227,7 +228,12 @@ def write_runtime_profiles(entry):
             face[t] = info["facial"]
         if info.get("materials"):
             mats[t] = summarize_materials(info)
-    for path, obj in ((PHYSICS_PROFILES, phys), (FACIAL_PROFILES, face), (MATERIAL_PROFILES, mats)):
+        if info.get("firstPerson"):
+            fp_rec = dict(info["firstPerson"])
+            if info.get("ik"):
+                fp_rec["ik"] = info["ik"]
+            fp[t] = fp_rec
+    for path, obj in ((PHYSICS_PROFILES, phys), (FACIAL_PROFILES, face), (MATERIAL_PROFILES, mats), (FIRSTPERSON_PROFILES, fp)):
         try:
             tmp = path + ".new"
             with open(tmp, "w", encoding="utf-8") as f:

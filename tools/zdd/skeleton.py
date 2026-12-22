@@ -27,6 +27,16 @@ SPARE, SHARED = "ambient_malebodyalien", "ambient_malebody"
 SPARE_KEY, SHARED_KEY = "3c41489ae2cd4e27", "64c136f030398043"  # name64 of the two
 TARGET = "0xAE2449EF"  # joaat of player_story000_01
 KEEP = ("SKEL_ROOT", "SKEL_Pelvis")
+# Non-SKEL_ROOT helper roots whose world Y/Z should follow the fitted character's eyeline & aim height.
+SCALED_AUX_ROOTS = (
+    "OH_EyelineDirection_01",
+    "OH_FocusDirection_01",
+    "OH_HipsDirection_01",
+    "OH_PrimaryAimDirection_01",
+    "OH_SecondaryAimDirection_01",
+    "OH_TorsoDirection_01",
+    "Camera_Attach_Helper",
+)
 # Each target's spare: Lucia's ambient_femalebody is shared by 906 people; ambient_femalebb has the same bones but 22
 # jewellery ones (earrings, chokers, bracelets: hidden with her clothes) and one user (0x8FCB4234), who gets hers.
 SKELETONS = {
@@ -49,7 +59,11 @@ def own_rest(glb, rest, bones):
         name = b["n"]
         top[name] = top[bones[b["p"]]["n"]] if b["p"] >= 0 else name
         m = list(rest[name])
-        if top[name] == "SKEL_ROOT" and name not in KEEP and name in joints:
+        if name == "OH_Root_IK":
+            # Keep OH_Root_IK at its stock offset beneath pinned SKEL_ROOT so tall/short pelvis offsets never shift root IK.
+            out[name] = m
+            continue
+        if (top[name] == "SKEL_ROOT" or name in SCALED_AUX_ROOTS) and name not in KEEP and name in joints:
             if max(abs(joints[name][k] - m[k]) for k in (0, 1, 2, 4, 5, 6, 8, 9, 10)) > 1e-3:
                 raise SystemExit(f"{name} is turned in this file: export it from the importer again")
             m[12:15] = joints[name][12:15]

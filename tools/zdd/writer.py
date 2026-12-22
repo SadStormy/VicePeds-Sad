@@ -76,9 +76,36 @@ def game_rest(skeleton_path):
     return out
 
 
-def load_character(glb_path, rest, keep_shape=False, only=None, skip=(), whole=True):
+def fp_split_counts(glb_path, only=None, skip=()):
+    """Return (body_tris, head_tris) based on per-vertex _VICEPEDS_FP_HIDE attributes in GLB."""
+    g = Glb(glb_path)
+    body_tris = head_tris = 0
+    for node, prim, skin in g.skinned_primitives():
+        if only and only not in g.node_name(node) or any(x.lower() in (g.node_name(node) or "").lower() for x in skip):
+            continue
+        attrs = prim["attributes"]
+        if "POSITION" not in attrs or skin is None or "JOINTS_0" not in attrs or "WEIGHTS_0" not in attrs:
+            continue
+        nverts = g.json["accessors"][attrs["POSITION"]]["count"]
+        fp = [float(x[0]) for x in g.accessor(attrs["_VICEPEDS_FP_HIDE"])] if "_VICEPEDS_FP_HIDE" in attrs else None
+        idx = [x[0] for x in g.accessor(prim["indices"])] if "indices" in prim else list(range(nverts))
+        for t in range(0, len(idx) - 2, 3):
+            a, b, c = idx[t], idx[t + 1], idx[t + 2]
+            if a == b or b == c or a == c:
+                continue
+            if fp is not None and ((fp[a] >= 0.5) + (fp[b] >= 0.5) + (fp[c] >= 0.5)) >= 2:
+                head_tris += 1
+            else:
+                body_tris += 1
+    return body_tris, head_tris
+
+
+def load_character(glb_path, rest, keep_shape=False, only=None, skip=(), whole=True, fp_filter="all"):
     """The skinned meshes of a .glb as one character. SKIP: leave out meshes whose node name holds one of these.
-    WHOLE False: don't refuse a character with too many vertices (it will be reduced)."""
+    WHOLE False: don't refuse a character with too many vertices (it will be reduced).
+    FP_FILTER: 'all' (default), 'body' (keep _VICEPEDS_FP_HIDE < 0.5 tris), or 'head' (keep _VICEPEDS_FP_HIDE >= 0.5 tris)."""
+    if fp_filter not in ("all", "body", "head"):
+        raise ValueError(f"invalid fp_filter: {fp_filter}")
     g = Glb(glb_path)
     ch = Character()
     missing = set()
@@ -93,6 +120,22 @@ def load_character(glb_path, rest, keep_shape=False, only=None, skip=(), whole=T
             unskinned.append(g.node_name(node))
             continue
         P = g.accessor(attrs["POSITION"])
+        idx = [x[0] for x in g.accessor(prim["indices"])] if "indices" in prim else list(range(len(P)))
+        fp_vals = [float(x[0]) for x in g.accessor(attrs["_VICEPEDS_FP_HIDE"])] if (fp_filter != "all" and "_VICEPEDS_FP_HIDE" in attrs) else None
+
+        tris = []
+        for t in range(0, len(idx) - 2, 3):
+            a, b, c = idx[t], idx[t + 1], idx[t + 2]
+            if a == b or b == c or a == c:
+                continue
+            if fp_filter != "all":
+                is_head = fp_vals is not None and ((fp_vals[a] >= 0.5) + (fp_vals[b] >= 0.5) + (fp_vals[c] >= 0.5)) >= 2
+                if (fp_filter == "head" and not is_head) or (fp_filter == "body" and is_head):
+                    continue
+            tris.append((a, b, c))
+        if not tris:
+            continue
+
         N = g.accessor(attrs["NORMAL"]) if "NORMAL" in attrs else None
         UV = g.accessor(attrs["TEXCOORD_0"]) if "TEXCOORD_0" in attrs else [(0.0, 0.0)] * len(P)
         sets = [(g.accessor(attrs[f"JOINTS_{k}"]), g.accessor(attrs[f"WEIGHTS_{k}"])) for k in range(4)
@@ -109,8 +152,22 @@ def load_character(glb_path, rest, keep_shape=False, only=None, skip=(), whole=T
             else:
                 target = g.world_matrix(skin["joints"][j])
             jm.append(mat_mul(target, list(ibm[j])))
-        base = len(ch.positions)
-        for i, p in enumerate(P):
+
+        if fp_filter == "all":
+            used_verts = list(range(len(P)))
+            base = len(ch.positions)
+            remap = None
+        else:
+            remap = {}
+            used_verts = []
+            for a, b, c in tris:
+                for vi in (a, b, c):
+                    if vi not in remap:
+                        remap[vi] = len(ch.positions) + len(used_verts)
+                        used_verts.append(vi)
+
+        for i in used_verts:
+            p = P[i]
             inf = {}
             for J, W in sets:
                 for k in range(len(J[i])):
@@ -137,17 +194,20 @@ def load_character(glb_path, rest, keep_shape=False, only=None, skip=(), whole=T
                     missing.add(names[j])
                 named[names[j]] = named.get(names[j], 0.0) + w / total
             ch.influences.append(sorted(named.items(), key=lambda x: -x[1]))
-        idx = [x[0] for x in g.accessor(prim["indices"])] if "indices" in prim else list(range(len(P)))
-        for t in range(0, len(idx) - 2, 3):
-            a, b, c = idx[t], idx[t + 1], idx[t + 2]
-            if a != b and b != c and a != c:
+
+        if remap is None:
+            for a, b, c in tris:
                 ch.triangles.append((base + a, base + b, base + c))
+        else:
+            for a, b, c in tris:
+                ch.triangles.append((remap[a], remap[b], remap[c]))
+
     if unskinned:
         raise ValueError(f"meshes without a skin (fit them in the importer first): {', '.join(unskinned[:6])}")
     if missing:
         raise ValueError(f"bones the game skeleton does not have: {', '.join(sorted(missing)[:10])}")
     if not ch.triangles:
-        raise ValueError(f"{glb_path} has no skinned triangles")
+        raise ValueError(f"{glb_path} has no skinned triangles" + (f" for fp_filter={fp_filter}" if fp_filter != "all" else ""))
     if whole and len(ch.positions) > MAX_VERTS:
         raise ValueError(f"{len(ch.positions):,} vertices; a part takes at most {MAX_VERTS:,}: reduce the model")
     return ch
@@ -697,6 +757,7 @@ def main():
     p.add_argument("--keep-shape", action="store_true")
     p.add_argument("--blank", action="store_true")
     p.add_argument("--only", help="only meshes whose node name holds this text")
+    p.add_argument("--fp-filter", choices=("all", "body", "head"), default="all", help="filter vertices by _VICEPEDS_FP_HIDE")
     z = sub.add_parser("zfid")
     z.add_argument("template")
     z.add_argument("verts", type=int)
@@ -704,7 +765,7 @@ def main():
     a = ap.parse_args()
     if a.cmd == "part":
         rest = game_rest(a.skeleton)
-        ch = blank_character("SKEL_ROOT") if a.blank else load_character(a.glb, rest, a.keep_shape, a.only)
+        ch = blank_character("SKEL_ROOT") if a.blank else load_character(a.glb, rest, a.keep_shape, a.only, fp_filter=a.fp_filter)
         print(f"{a.glb if not a.blank else 'blank'}: {len(ch.positions):,} vertices, {len(ch.triangles):,} triangles, {len(ch.bones)} bones")
         virt, phys = write_part(open(a.template, "rb").read(), a.virtual, ch)
     else:

@@ -43,7 +43,7 @@ def main():
     remaining = set(ch.bones) - set(protected_into.keys())
     assert len(remaining) <= 210, f"expected <= 210 bones remaining, got {len(remaining)}"
 
-    # 3. Verify read_protected_bones() parses physics + facial from GLB extras.
+    # 3. Verify read_protected_bones() parses unlimited physics + 19 ARKit facial + Hand/Finger/Foot/Toe IK bones from GLB extras.
     doc = {
         "asset": {"version": "2.0"},
         "nodes": [{
@@ -51,7 +51,14 @@ def main():
             "extras": {
                 "characterswap": {
                     "physics": [{"bone": "Ponytail_Root", "stiffness": 10}, {"bone": "SEC_L_Full_Breast"}],
-                    "facial": {"jaw": "FB_Jaw", "eyeL": "FB_L_Eyeball", "bones": ["FB_Retargeting_L_EyeLid"]},
+                    "facial": {
+                        "jaw": "FB_Jaw",
+                        "chin": "BM_Chin",
+                        "eyeL": "FB_L_Eyeball",
+                        "nose": "FB_Retargeting_NoseTip",
+                        "tongue": "FB_Tongue_Root",
+                        "bones": ["FB_Retargeting_L_EyeLid", "FB_Retargeting_L_Cheek"],
+                    },
                 }
             }
         }],
@@ -64,9 +71,17 @@ def main():
         path = os.path.join(tmp, "test.glb")
         open(path, "wb").write(glb)
         got = build.read_protected_bones(path)
-        assert got == {"Ponytail_Root", "SEC_L_Full_Breast", "FB_Jaw", "FB_L_Eyeball", "FB_Retargeting_L_EyeLid"}, got
+        want_subset = {
+            "Ponytail_Root", "SEC_L_Full_Breast",
+            "FB_Jaw", "BM_Chin", "FB_L_Eyeball", "FB_Retargeting_NoseTip",
+            "FB_Tongue_Root", "FB_Retargeting_L_EyeLid", "FB_Retargeting_L_Cheek",
+            "SKEL_L_Hand", "SKEL_R_Hand", "SKEL_L_Foot", "SKEL_R_Foot",
+            "SKEL_L_Finger11", "SKEL_R_Toe0",
+        }
+        missing = want_subset - got
+        assert not missing, f"missing protected bones: {missing}"
 
-    print(f"ok   bone protection: {len(protected)} physics/facial bones preserved under 210-bone cap ({len(remaining)} kept)")
+    print(f"ok   bone protection: {len(protected)} physics/facial + IK bones preserved under 210-bone cap ({len(remaining)} kept)")
     print("all good")
 
 

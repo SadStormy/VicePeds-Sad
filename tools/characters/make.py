@@ -107,12 +107,13 @@ def rename_body(data, new, was=BODY):
 
 
 def from_glb(glb):
-    """Build the model as install.py does for Jason's place, or Lucia's for a woman. Returns (its files' folder, images, shine_path, info, kind)."""
+    """Build the model as install.py does for Jason's place, or Lucia's for a woman.
+    Returns (mod_dir, images, shine_path, fphead_dir_or_None, info, kind)."""
     info = install.model_info(glb)
     kind = info.get("target")
     if kind not in KINDS:
         raise Stop("Open this file in the importer and save it from there.")
-    atlas, mod = os.path.join(BUILD, "atlas"), os.path.join(BUILD, "mod")
+    atlas, mod, fphead = os.path.join(BUILD, "atlas"), os.path.join(BUILD, "mod"), os.path.join(BUILD, "fphead")
     say(step="textures", text="Combining the textures")
     tool([os.path.join(ROOT, "tools", "zdd", "atlas.py"), os.path.abspath(glb), atlas])
     say(step="model", text="Building the game's model files")
@@ -120,10 +121,15 @@ def from_glb(glb):
                   "--mod", mod, "--vicerpf", install.VICERPF, "--own-skeleton", "--body"]
     if info.get("facial", {}).get("keepMouth"):
         build_args.append("--keep-mouth")
+    fp_meta = info.get("firstPerson") if isinstance(info.get("firstPerson"), dict) else {}
+    if fp_meta.get("enabled", True):
+        build_args += ["--fp-head-out", fphead]
     tool(build_args, isolated=True)
     images = [os.path.join(at(mod, install.STORE), f"{k:016x}.png") for k in (COLOUR, NORMAL)]
     shine = os.path.join(atlas, "shine.png")
-    return mod, images, (shine if os.path.isfile(shine) else None), info, kind
+    was_piece = KINDS[kind]["piece"]
+    has_fphead = all(os.path.isfile(os.path.join(fphead, f"{was_piece}{e}.zdd")) for e in ENDS)
+    return mod, images, (shine if os.path.isfile(shine) else None), (fphead if has_fphead else None), info, kind
 
 
 def from_archives(root, names):
@@ -208,15 +214,15 @@ def make(source, name, out):
     if kind not in KINDS:
         raise Stop("Open this file in the importer and save it from there.")
     was_piece, was_body = KINDS[kind]["piece"], KINDS[kind]["body"]
-    ped, piece, body = f"csw_{cid}_10", f"csw_{cid}_piece", body_name(cid, kind)
+    ped, piece, fphead_piece, body = f"csw_{cid}_10", f"csw_{cid}_piece", f"csw_{cid}_fphead", body_name(cid, kind)
     install.clear(BUILD)
     os.makedirs(BUILD)
     try:
         names = os.path.join(BUILD, "names.txt")
         shutil.copy(install.NAMES, names)
         with open(names, "a", encoding="utf-8") as f:
-            f.write("\n".join(["", *[p + e for p in (was_piece, piece) for e in ENDS], was_body, body, LIKE, ped, ""]))
-        shine_path, extra_info = None, {}
+            f.write("\n".join(["", *[p + e for p in (was_piece, piece, fphead_piece) for e in ENDS], was_body, body, LIKE, ped, ""]))
+        shine_path, fphead_dir, extra_info = None, None, {}
         if source in ("installed", "shelf"):
             entry = install.load()[source]
             root = install.RPF if source == "installed" else install.SHELF
@@ -227,7 +233,7 @@ def make(source, name, out):
             mod, images, _ = from_archives(root, names)
             height = entry.get("height")
         else:
-            mod, images, shine_path, extra_info, kind = from_glb(source)
+            mod, images, shine_path, fphead_dir, extra_info, kind = from_glb(source)
             height = extra_info.get("height")
 
         say(step="pack", text="Packing the character")
@@ -239,6 +245,12 @@ def make(source, name, out):
                                {f"{piece}{e}.zdd": rename_piece(built(MODELS, f"{was_piece}{e}.zdd"), piece, was_piece) for e in ENDS}),
                  "body": pack(names, "body", BODIES, [(f"{was_body}.zft", f"{body}.zft")],
                               {f"{body}.zft": rename_body(built(BODIES, f"{was_body}.zft"), body, was_body)})}
+        if fphead_dir:
+            blobs["fphead"] = pack(
+                names, "fphead", MODELS,
+                [(f"{was_piece}{e}.zdd", f"{fphead_piece}{e}.zdd") for e in ENDS],
+                {f"{fphead_piece}{e}.zdd": rename_piece(open(os.path.join(fphead_dir, f"{was_piece}{e}.zdd"), "rb").read(), fphead_piece, was_piece) for e in ENDS},
+            )
         like = os.path.join(BUILD, "like")
         run(["convert", "-o", like, f"{KITS}/{LIKE}.zkit"], names)
         xml = next(os.path.join(d, f) for d, _, fs in os.walk(like) for f in fs)
@@ -247,7 +259,8 @@ def make(source, name, out):
         outfit_args = [xml, mine, ped, piece, f"csw_{cid}_colour", f"csw_{cid}_normal"]
         if use_custom_shine:
             outfit_args.append(f"csw_{cid}_shine")
-        outfit.main(*outfit_args)
+        fp_layer = (extra_info.get("firstPerson") or {}).get("fpLayer", "eyewear")
+        outfit.main(*outfit_args, fp_head=(fphead_piece if fphead_dir else None), fp_layer=fp_layer)
         with open(mine, "rb") as f:
             blobs["outfit"] = pack(names, "outfit", KITS, [(f"{LIKE}.zkit", f"{ped}.zkit")], {f"{ped}.zkit.xml": f.read()})
 
@@ -269,6 +282,12 @@ def make(source, name, out):
             about["facial"] = extra_info["facial"]
         if extra_info.get("materials"):
             about["materials"] = install.summarize_materials(extra_info)
+        if extra_info.get("firstPerson") or fphead_dir:
+            fp_about = dict(extra_info.get("firstPerson") or {})
+            fp_about["hasFpHead"] = bool(fphead_dir)
+            about["firstPerson"] = fp_about
+        if extra_info.get("ik"):
+            about["ik"] = extra_info["ik"]
         for k, b in blobs.items():
             data += bytes(-len(data) % 16)
             about["parts"][k] = [len(data), len(b), hashlib.sha256(b).hexdigest()]

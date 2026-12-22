@@ -24,7 +24,9 @@
 #include "cel_bridge.h"
 #include "custom.h"
 #include "facial.h"
+#include "firstperson.h"
 #include "follow.h"
+#include "ik.h"
 #include "jiggle.h"
 #include "movement.h"
 #include "clearance.h"
@@ -262,7 +264,13 @@ void loadSettings() {
     g_closeOnPick = GetPrivateProfileIntW(L"menu", L"close_on_pick", 1, g_iniPath.c_str()) != 0;
     g_welcome = GetPrivateProfileIntW(L"menu", L"welcome", 1, g_iniPath.c_str()) != 0;
     jiggle::setMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"jiggle", 2, g_iniPath.c_str())));
+    jiggle::setStiffnessLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"jiggle_stiff", 1, g_iniPath.c_str())));
+    jiggle::setDampingLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"jiggle_damp", 1, g_iniPath.c_str())));
+    jiggle::setWindLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"jiggle_wind", 1, g_iniPath.c_str())));
     facial::setMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"facial", 2, g_iniPath.c_str())));
+    ik::setMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"ik_mode", 1, g_iniPath.c_str())));
+    firstperson::setMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"fp_mode", 1, g_iniPath.c_str())));
+    firstperson::setNearClipLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"fp_clip", 0, g_iniPath.c_str())));
     cel_bridge::setPreset(static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_preset", 1, g_iniPath.c_str())));
     cel_bridge::setSssLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_sss", 2, g_iniPath.c_str())));
     cel_bridge::setOutlineLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_outline", 2, g_iniPath.c_str())));
@@ -854,8 +862,29 @@ void buildSettings(Page& p) {
                            jiggle::setMode(next);
                            saveValue(L"menu", L"jiggle", std::to_wstring(next));
                        },
-                       -1, "Dynamic hair, cloth, and soft-tissue bone physics",
+                       -1, "Unlimited dynamic hair, cloth, and soft-tissue bone physics",
                        jiggle::available() ? jiggle::modeLabel(jiggle::mode()) : "Needs newer ViceHook"});
+    p.items.push_back({"Jiggle stiffness", [] {
+                           const int next = (jiggle::stiffnessLevel() + 1) % 4;
+                           jiggle::setStiffnessLevel(next);
+                           saveValue(L"menu", L"jiggle_stiff", std::to_wstring(next));
+                       },
+                       -1, "Spring tension multiplier for dynamic bones",
+                       jiggle::stiffnessLabel(jiggle::stiffnessLevel())});
+    p.items.push_back({"Jiggle damping", [] {
+                           const int next = (jiggle::dampingLevel() + 1) % 4;
+                           jiggle::setDampingLevel(next);
+                           saveValue(L"menu", L"jiggle_damp", std::to_wstring(next));
+                       },
+                       -1, "Bounce decay and settling speed for dynamic bones",
+                       jiggle::dampingLabel(jiggle::dampingLevel())});
+    p.items.push_back({"Jiggle wind / airflow", [] {
+                           const int next = (jiggle::windLevel() + 1) % 4;
+                           jiggle::setWindLevel(next);
+                           saveValue(L"menu", L"jiggle_wind", std::to_wstring(next));
+                       },
+                       -1, "Ambient breeze and sprinting airflow drag on hair and cloth",
+                       jiggle::windLabel(jiggle::windLevel())});
     {
         static const char* kFaceModes[] = {"Off", "Player", "Player & NPCs"};
         p.items.push_back({"Facial animation", [] {
@@ -864,15 +893,36 @@ void buildSettings(Page& p) {
                                facial::setMode(next);
                                saveValue(L"menu", L"facial", std::to_wstring(next));
                            },
-                           -1, "Lip-sync, blinking, eye gaze, and cutscene expressions",
+                           -1, "ARKit 52 FACS lip-sync, blinking, eye gaze, and cutscene expressions",
                            jiggle::available() ? kFaceModes[std::clamp(facial::mode(), 0, 2)] : "Needs newer ViceHook"});
         p.items.push_back({"Facial expression", [] {
                                const int next = (static_cast<int>(facial::moodOverride()) + 1) % 8;
                                facial::setMoodOverride(static_cast<facial::Mood>(next));
                            },
-                           -1, "Test or lock a facial expression on the player",
+                           -1, "Test or lock an ARKit FACS facial expression on the player",
                            facial::moodName(facial::moodOverride())});
     }
+    p.items.push_back({"Hand & Foot IK", [] {
+                           const int next = (ik::mode() + 1) % 3;
+                           ik::setMode(next);
+                           saveValue(L"menu", L"ik_mode", std::to_wstring(next));
+                       },
+                       -1, "Natural weapon grip, object handling, and terrain/stair foot planting",
+                       ik::modeLabel(ik::mode())});
+    p.items.push_back({"First-Person camera", [] {
+                           const int next = (firstperson::mode() + 1) % 3;
+                           firstperson::setMode(next);
+                           saveValue(L"menu", L"fp_mode", std::to_wstring(next));
+                       },
+                       -1, "Hides head & tagged parts in First Person while keeping shadows and mirrors",
+                       firstperson::modeLabel(firstperson::mode())});
+    p.items.push_back({"First-Person near clip", [] {
+                           const int next = (firstperson::nearClipLevel() + 1) % 4;
+                           firstperson::setNearClipLevel(next);
+                           saveValue(L"menu", L"fp_clip", std::to_wstring(next));
+                       },
+                       -1, "Near-plane guard distance for legacy single-carrier models in First Person",
+                       firstperson::nearClipLabel(firstperson::nearClipLevel())});
     p.items.push_back({"Cel shading (Toon / Anime)", [] {
                            if (!cel_bridge::connected()) return notifyf("REQUIRED: Install ViceCel.asi in mods\\ before launching GTA VI");
                            const int next = (cel_bridge::preset() + 1) % 6;
@@ -1703,6 +1753,8 @@ void onUnload() {
         [](Ped p, int t) { vh_ext::clearBoneTransform(p, t); });
     jiggle::clearAll();
     facial::clearAll();
+    ik::clearAll();
+    firstperson::clearAll();
     cel_bridge::onUnload();
     lead::remove();
 }
@@ -1719,6 +1771,8 @@ void scriptMain() {
     vh_ext::init();
     jiggle::init(modsDir);
     facial::init(modsDir);
+    ik::init();
+    firstperson::init(modsDir);
     const bool hasCelCore = cel_bridge::init(modsDir);
     if (!hasCelCore) {
         showNotification("VicePeds: REQUIRED ViceCel.asi (Cel Shading Core mod) is missing from mods\\");
@@ -1797,23 +1851,26 @@ void scriptMain() {
         }
         follow::tick(g_adjustCamera && g_stack.empty() && preview::state() == preview::State::None);
         movement::tick(follow::modelHeight(), follow::active());
-        // Drive dynamic jiggle physics, facial animation/lip-sync, and ViceCel Core materials (Alpha/SSS/Emissive/Cel).
+        // Drive First-Person state, Hand/Foot IK, unlimited jiggle physics, ARKit 52 facial animation, and ViceCel Core.
         {
             const Ped me = PLAYER::PLAYER_PED_ID();
             const std::vector<Ped>& spawned = people::active();
+            firstperson::tick(me);
+            const bool inFp = firstperson::active();
+            ik::tick(me, spawned);
             auto& budget = bone_budget::shared();
             budget.beginFrame();
             jiggle::tick(me, spawned, simDt);
-            facial::tick(me, spawned, simDt, budget);
+            facial::tick(me, spawned, simDt, budget, inFp);
             budget.commit(
-                bone_budget::kMaxManaged,
+                jiggle::slotCap(),
                 [](Ped p, int t, float rx, float ry, float rz) { return vh_ext::setBoneRotation(p, t, rx, ry, rz); },
                 [](Ped p, int t) { vh_ext::clearBoneRotation(p, t); },
                 [](Ped p, int t, float tx, float ty, float tz, float sx, float sy, float sz) {
                     return vh_ext::setBoneTransform(p, t, tx, ty, tz, sx, sy, sz);
                 },
                 [](Ped p, int t) { vh_ext::clearBoneTransform(p, t); });
-            cel_bridge::tick(me, spawned);
+            cel_bridge::tick(me, spawned, inFp);
         }
         preview::want(show, follow::heightOf(show));
         // Left / Right turn the preview while held (unless a menu key was moved onto them).

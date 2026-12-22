@@ -12,6 +12,10 @@ import {
   MATERIAL_PRESETS,
   PRESET_LIST,
   pbrRole,
+  supportsAlphaFormat,
+  inspectImageAlpha,
+  packOrmTexture,
+  compositeAlphaIntoBaseColor,
   guessMaterialPreset,
   resolveMaterialPreset,
   serializeMaterials,
@@ -19,6 +23,7 @@ import {
   hexToRgb01,
   rgb01ToHex,
 } from "../src/materialpresets.js";
+import { matchPictures } from "../src/materials.js";
 import { gameMaterial } from "../src/look.js";
 
 globalThis.self = globalThis;
@@ -178,6 +183,56 @@ check(
     embeddedSummary?.hasEmissive === true,
   "fit() embeds materials map and materialSummary in root.userData.characterswap",
 );
+
+// 9. Material Image Mapping (.png / .jpg): 7-channel matchPictures, PNG-only alpha format guard, inspectImageAlpha, ORM & Alpha packing.
+check(supportsAlphaFormat("hair_alpha.png") && supportsAlphaFormat("veil.webp") && supportsAlphaFormat("lace.tga"), "supportsAlphaFormat accepts PNG/WEBP/TGA");
+check(!supportsAlphaFormat("hair_alpha.jpg") && !supportsAlphaFormat("photo.jpeg") && !supportsAlphaFormat("mask.bmp"), "supportsAlphaFormat rejects RGB-only JPG/JPEG/BMP for alpha channel");
+
+const alphaDataTex = new THREE.DataTexture(new Uint8Array([255, 0, 0, 255, 0, 255, 0, 64, 0, 0, 255, 0, 255, 255, 255, 255]), 2, 2);
+alphaDataTex.name = "hair_cutout.png";
+const alphaCheck = inspectImageAlpha(alphaDataTex, "hair_cutout.png");
+check(alphaCheck.supportsFormat && alphaCheck.hasAlpha && alphaCheck.minAlpha === 0, "inspectImageAlpha detects real RGBA transparency in PNG texture");
+
+const opaqueJpgTex = new THREE.DataTexture(new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]), 2, 2);
+opaqueJpgTex.name = "jacket_albedo.jpg";
+const jpgCheck = inspectImageAlpha(opaqueJpgTex, "jacket_albedo.jpg");
+check(!jpgCheck.supportsFormat && !jpgCheck.hasAlpha, "inspectImageAlpha flags JPG as non-alpha format");
+
+const matched = matchPictures(
+  [
+    { name: "Armor_BaseColor.jpg" },
+    { name: "Armor_Normal.png" },
+    { name: "Armor_Roughness.jpg" },
+    { name: "Armor_Metallic.png" },
+    { name: "Armor_Emissive.png" },
+    { name: "Armor_Alpha.png" },
+  ],
+  [{ id: 0, names: ["Armor"], bare: true }],
+);
+const armorMaps = matched.parts.get(0);
+check(
+  armorMaps?.colour?.name === "Armor_BaseColor.jpg" &&
+    armorMaps?.normal?.name === "Armor_Normal.png" &&
+    armorMaps?.roughness?.name === "Armor_Roughness.jpg" &&
+    armorMaps?.metallic?.name === "Armor_Metallic.png" &&
+    armorMaps?.emissive?.name === "Armor_Emissive.png" &&
+    armorMaps?.alpha?.name === "Armor_Alpha.png",
+  "matchPictures auto-routes all 6+ material image channels (.png & .jpg)",
+);
+
+// Verify ORM packer and Alpha compositor in headless Node (DataTexture pixel path).
+const roughTex = new THREE.DataTexture(new Uint8Array([50, 50, 50, 255, 200, 200, 200, 255, 100, 100, 100, 255, 150, 150, 150, 255]), 2, 2);
+const metalTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255, 0, 0, 0, 255, 128, 128, 128, 255, 64, 64, 64, 255]), 2, 2);
+const packedOrm = packOrmTexture(THREE, { roughTex, metalTex, invertRoughness: false });
+const ormBytes = packedOrm?.image?.data;
+check(ormBytes && ormBytes[1] === 50 && ormBytes[2] === 255 && ormBytes[5] === 200 && ormBytes[6] === 0, "packOrmTexture packs G=Roughness and B=Metallic into glTF ORM texture");
+
+const invOrm = packOrmTexture(THREE, { roughTex, metalTex: null, invertRoughness: true });
+check(invOrm?.image?.data && invOrm.image.data[1] === 205, "packOrmTexture invertRoughness flips Glossiness -> Roughness");
+
+const baseRgb = new THREE.DataTexture(new Uint8Array([220, 180, 140, 255, 220, 180, 140, 255, 220, 180, 140, 255, 220, 180, 140, 255]), 2, 2);
+const compAlpha = compositeAlphaIntoBaseColor(THREE, { colourTex: baseRgb, alphaTex: alphaDataTex, alphaFromLuma: false, invertAlpha: false });
+check(compAlpha?.image?.data && compAlpha.image.data[3] === 255 && compAlpha.image.data[7] === 64 && compAlpha.image.data[11] === 0, "compositeAlphaIntoBaseColor merges PNG alphaMap into Base Color RGBA");
 
 console.log(bad ? `${bad} failed` : "all good");
 process.exit(bad ? 1 : 0);

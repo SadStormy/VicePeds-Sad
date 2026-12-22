@@ -110,6 +110,7 @@ export function gameMaterial(m, meshName, presetOverride) {
 
   const { clear, mean } = studyImage(m.map);
   const flattenAlpha = clear && !isMask && !isBlend;
+  const invertRough = !!p.invertRoughness && !!s.roughnessMap;
   const rest = new THREE.Vector3(...mean);
   const sssTint = new THREE.Vector3(...(p.sssTint || [1.0, 0.36, 0.22]));
   const celShadow = new THREE.Vector3(...(p.celShadowTint || [0.80, 0.76, 0.92]));
@@ -122,6 +123,12 @@ export function gameMaterial(m, meshName, presetOverride) {
       shader.fragmentShader = shader.fragmentShader.replace("#include <map_fragment>", `
         vec4 seen = texture2D(map, vMapUv);
         diffuseColor.rgb *= pow(mix(restColor, pow(max(seen.rgb, 0.0), vec3(1.0 / 2.2)), seen.a), vec3(2.2));`);
+    }
+    if (invertRough) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <roughnessmap_fragment>",
+        THREE.ShaderChunk.roughnessmap_fragment.replace("roughnessFactor *= texelRoughness.g;", "roughnessFactor *= (1.0 - texelRoughness.g);"),
+      );
     }
     if (hasSss) {
       shader.uniforms.uSssStrength = { value: p.subsurface };
@@ -182,7 +189,7 @@ export function gameMaterial(m, meshName, presetOverride) {
       shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", post);
     }
   };
-  s.customProgramCacheKey = () => `game-look ${flattenAlpha} ${p.preset} sss:${hasSss} cel:${hasCel}`;
+  s.customProgramCacheKey = () => `game-look ${flattenAlpha} ${p.preset} sss:${hasSss} cel:${hasCel} invR:${invertRough}`;
   return s;
 }
 

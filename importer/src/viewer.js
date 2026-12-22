@@ -372,6 +372,7 @@ export class Viewer {
   }
 
   setFitted(fitted) {
+    this._restoreFpMeshes();
     this.fittedHolder.clear();
     this.fitted = fitted;
     if (this.fittedLines) {
@@ -395,8 +396,111 @@ export class Viewer {
       this.fittedLines.userData.pairs = pairs;
       this.fittedLines.frustumCulled = false;
       this.scene.add(this.fittedLines);
+      if (this.fpPreview) this._applyFpMeshes(fitted);
     }
     this.layout();
+  }
+
+  _restoreFpMeshes() {
+    if (!this._fpMeshes?.length) return;
+    for (const rec of this._fpMeshes) {
+      rec.geo.setIndex(rec.origIndex);
+      rec.geo.clearGroups();
+      for (const g of rec.origGroups) rec.geo.addGroup(g.start, g.count, g.materialIndex);
+      rec.tempIndex?.dispose?.();
+    }
+    this._fpMeshes = [];
+  }
+
+  _applyFpMeshes(fitted) {
+    this._restoreFpMeshes();
+    if (!fitted?.root) return;
+    this._fpMeshes = [];
+    fitted.root.traverse((o) => {
+      if (!o.isSkinnedMesh || !o.geometry) return;
+      const geo = o.geometry;
+      const fpAttr = geo.attributes._VICEPEDS_FP_HIDE;
+      if (!fpAttr) return;
+      const origIndex = geo.index;
+      const origGroups = geo.groups.map((g) => ({ ...g }));
+      const total = origIndex ? origIndex.count : geo.attributes.position.count;
+      const groups = origGroups.length ? origGroups : [{ start: 0, count: total, materialIndex: 0 }];
+      const kept = [];
+      const newGroups = [];
+      for (const g of groups) {
+        const gStart = kept.length;
+        const end = Math.min(g.start + g.count, total);
+        for (let k = g.start; k + 2 < end; k += 3) {
+          const a = origIndex ? origIndex.getX(k) : k;
+          const b = origIndex ? origIndex.getX(k + 1) : k + 1;
+          const c = origIndex ? origIndex.getX(k + 2) : k + 2;
+          const score = fpAttr.getX(a) + fpAttr.getX(b) + fpAttr.getX(c);
+          if (score < 2.0) kept.push(a, b, c);
+        }
+        if (origGroups.length) newGroups.push({ start: gStart, count: kept.length - gStart, materialIndex: g.materialIndex });
+      }
+      const arr = geo.attributes.position.count > 65535 ? new Uint32Array(kept) : new Uint16Array(kept);
+      const tempIndex = new THREE.BufferAttribute(arr, 1);
+      geo.setIndex(tempIndex);
+      geo.clearGroups();
+      for (const g of newGroups) geo.addGroup(g.start, g.count, g.materialIndex);
+      this._fpMeshes.push({ geo, origIndex, origGroups, tempIndex });
+    });
+  }
+
+  // Live First-Person camera preview: hides _VICEPEDS_FP_HIDE == 1 triangles and positions
+  // the viewport camera at the character's eye midpoint looking slightly downward at torso/hands/feet.
+  setFirstPersonPreview(on, fitted = this.fitted) {
+    const active = !!on && !!fitted;
+    if (active === !!this.fpPreview && (!active || this._fpMeshes?.length)) return;
+    if (active) {
+      if (!this._fpSaved) {
+        this._fpSaved = {
+          pos: this.camera.position.clone(),
+          target: this.controls.target.clone(),
+          fov: this.camera.fov,
+          near: this.camera.near,
+        };
+      }
+      this.fpPreview = true;
+      this.flight = null;
+      this._applyFpMeshes(fitted);
+      this.layout();
+      this.scene.updateMatrixWorld(true);
+      const eyeL = fitted.bones?.get("FB_L_Eyeball");
+      const eyeR = fitted.bones?.get("FB_R_Eyeball");
+      const head = fitted.bones?.get("SKEL_Head");
+      const eye = new THREE.Vector3(this.fittedHolder.position.x, this.floorY + this.size.height * 0.91, 0.05);
+      if (eyeL && eyeR) {
+        eyeL.getWorldPosition(eye).add(eyeR.getWorldPosition(new THREE.Vector3())).multiplyScalar(0.5);
+      } else if (head) {
+        head.getWorldPosition(eye);
+        eye.y += 0.07 * (this.size.height / 1.83);
+        eye.z += 0.05 * (this.size.height / 1.83);
+      }
+      const fpMeta = fitted.firstPerson || {};
+      eye.y += (Number(fpMeta.eyeOffsetYCm) || 0) * 0.01;
+      eye.z += (Number(fpMeta.eyeOffsetZCm) || 0) * 0.01 + 0.03;
+      this.camera.fov = 68;
+      this.camera.near = Math.min(0.008, this.size.height / 240);
+      this.camera.updateProjectionMatrix();
+      this.camera.position.copy(eye);
+      this.controls.target.set(eye.x, this.floorY + this.size.height * 0.38, eye.z + 0.52 * (this.size.height / 1.83));
+      this.controls.update();
+    } else {
+      this.fpPreview = false;
+      this._restoreFpMeshes();
+      if (this._fpSaved) {
+        this.camera.fov = this._fpSaved.fov;
+        this.camera.near = this._fpSaved.near;
+        this.camera.updateProjectionMatrix();
+        this.camera.position.copy(this._fpSaved.pos);
+        this.controls.target.copy(this._fpSaved.target);
+        this.controls.update();
+        this._fpSaved = null;
+      }
+      this.layout();
+    }
   }
 
   // A height ruler beside the fitted model: a tick every 10 cm (longer every 50), its height in pink and the game
@@ -479,18 +583,18 @@ export class Viewer {
   layout() {
     const hasO = this.originalHolder.children.length > 0;
     const hasF = !this.rigging && this.fittedHolder.children.length > 0;
-    const both = this.mode === "both" && hasO && hasF;
-    this.originalHolder.visible = hasO && (this.mode !== "fitted" || !hasF);
-    this.fittedHolder.visible = hasF && (this.mode !== "original" || !hasO);
+    const both = !this.fpPreview && this.mode === "both" && hasO && hasF;
+    this.originalHolder.visible = !this.fpPreview && hasO && (this.mode !== "fitted" || !hasF);
+    this.fittedHolder.visible = hasF && (this.fpPreview || this.mode !== "original" || !hasO);
     this.originalHolder.position.x = both ? -this.apart : 0;
     this.fittedHolder.position.x = both ? this.apart : 0;
     if (this.gameLines) {
-      this.gameLines.visible = this.showGame && this.fittedHolder.visible;
+      this.gameLines.visible = !this.fpPreview && this.showGame && this.fittedHolder.visible;
       this.gameLines.position.x = this.fittedHolder.position.x;
     }
-    if (this.fittedLines) this.fittedLines.visible = this.showBones && this.fittedHolder.visible;
+    if (this.fittedLines) this.fittedLines.visible = !this.fpPreview && this.showBones && this.fittedHolder.visible;
     if (this.ruler) {
-      this.ruler.visible = this.showBones && this.fittedHolder.visible;
+      this.ruler.visible = !this.fpPreview && this.showBones && this.fittedHolder.visible;
       this.ruler.position.x = this.fittedHolder.position.x;
       this.ruler.position.y = this.floorY;
     }

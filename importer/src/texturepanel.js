@@ -1,20 +1,40 @@
-// The Fix textures panel: the model's parts with the picture each one has, and the pictures there are to put on them.
-// Pictures come from files the user gives or from the model's folder; "From .blend" is the other way (main.js).
+// The Textures & Materials panel: per-part PBR/NPR presets + dedicated per-channel image mapping
+// (.png, .jpg, .webp, .tga, .tif) for Base Color, Normal, Roughness, Metallic, ORM, Alpha (PNG alpha-channel
+// validated), and Emissive, plus live Alpha, Skin SSS, Emissive & Anime Cel Shading controls.
 import * as THREE from "three";
 import { isNormalMap, isPicture, loadPicture, matchPictures, nearPictures, pictureRole } from "./materials.js";
-import { MATERIAL_PRESETS, PRESET_LIST, hexToRgb01, pbrRole, resolveMaterialPreset, rgb01ToHex } from "./materialpresets.js";
+import {
+  MATERIAL_PRESETS,
+  PRESET_LIST,
+  hexToRgb01,
+  inspectImageAlpha,
+  pbrRole,
+  resolveMaterialPreset,
+  rgb01ToHex,
+  supportsAlphaFormat,
+} from "./materialpresets.js";
 import { fromBottom, hasPicture, isGlass } from "./textures.js";
 
 const $ = (id) => document.getElementById(id);
-const WIDTH = 332; // of the panel and its margin, as in index.html
+const WIDTH = 344; // of the panel and its margin, as in index.html
 const MOST = 90; // pictures in the tray
 const some = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+const MAP_CHANNELS = [
+  { id: "colour", label: "Base Color", prop: "map", isColour: true, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
+  { id: "normal", label: "Normal", prop: "normalMap", isColour: false, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
+  { id: "roughness", label: "Roughness", prop: "roughnessMap", isColour: false, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
+  { id: "metallic", label: "Metallic", prop: "metalnessMap", isColour: false, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
+  { id: "alpha", label: "Alpha (PNG)", prop: "alphaMap", isColour: false, accept: ".png,.webp,.tga,.tif,.tiff,.gif,.jpg,.jpeg" },
+  { id: "emissive", label: "Emissive", prop: "emissiveMap", isColour: true, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
+  { id: "orm", label: "ORM Packed", prop: "orm", isColour: false, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
+];
 
 // ctx: { viewer, host, source(), status(text, isError), busy(), before(), changed(fixed), closed(), materials?(), setMaterial?(key, ov), resetMaterials?(mode) }
 export function texturePanel(ctx) {
   const { viewer } = ctx;
   const panel = { shown: false };
-  let parts = [], chosen = null, past = [], given = [], around = [], busy = false, scrolled = null;
+  let parts = [], chosen = null, activeChannel = "colour", past = [], given = [], around = [], busy = false, scrolled = null;
 
   // ---------- the model's parts: one per material ----------
   function findParts() {
@@ -27,7 +47,6 @@ export function texturePanel(ctx) {
         p.meshes.push(mesh);
         p.uv ||= !!mesh.geometry.attributes.uv;
       }
-    // A part keeps its place and number when its material is replaced by another.
     const overrides = ctx.materials?.() || new Map();
     parts = [...found.values()].map((p, id) => {
       const key = p.material.name || p.meshes[0]?.name || `material_${id}`;
@@ -71,13 +90,13 @@ export function texturePanel(ctx) {
     if (was.color) now.color.copy(was.color);
     if (was.emissive) now.emissive.copy(was.emissive);
     if (was.normalScale) now.normalScale.copy(was.normalScale);
+    if (was.userData) now.userData = { ...was.userData };
     const assign = (key, t) => {
       if (t === undefined) return;
       now[key] = t;
       if (!t) return;
       const old = was[key] || was.map;
       t.flipY = bottom;
-      // Where the picture sits on the model is the model's business, not the file's.
       if (old && hasPicture(was)) (t.channel = old.channel), t.repeat.copy(old.repeat), t.offset.copy(old.offset), (t.rotation = old.rotation), t.center.copy(old.center);
       t.needsUpdate = true;
     };
@@ -90,6 +109,8 @@ export function texturePanel(ctx) {
     } else {
       assign("roughnessMap", pictures.roughness);
       assign("metalnessMap", pictures.metallic);
+      if (pictures.roughness && now.roughness < 0.05) now.roughness = 1;
+      if (pictures.metallic && now.metalness < 0.05) now.metalness = 1;
     }
     assign("emissiveMap", pictures.emissive);
     if (pictures.emissive) {
@@ -99,17 +120,92 @@ export function texturePanel(ctx) {
     assign("alphaMap", pictures.alpha);
     if (pictures.alpha) now.alphaTest = Math.max(now.alphaTest || 0, 0.5);
     if (pictures.colour) now.color.setRGB(1, 1, 1);
-    // three.js turns green round for glTF meshes without tangents (see applyFix in textures.js).
     if (pictures.normal) now.normalScale.set(1, !bottom && was.normalMap && was.normalScale ? Math.sign(was.normalScale.y) || 1 : bottom ? 1 : -1);
     for (const mesh of part.meshes) mesh.material = Array.isArray(mesh.material) ? mesh.material.map((m) => (m === was ? now : m)) : now;
+    part.material = now;
   }
-  // FILES for one part: pictures of it, told apart by name, or by how they look when the name doesn't say.
+
+  // Assign a single file directly into a specific channel (Base Color, Normal, Roughness, Metallic, Alpha, Emissive, ORM).
+  async function assignChannelFile(part, channelId, file) {
+    if (!part.uv) return ctx.status(`${part.label} has no texture coordinates (UVs).`, true);
+    const ch = MAP_CHANNELS.find((c) => c.id === channelId);
+    if (!ch) return;
+    if (channelId === "alpha") {
+      const lumaAllowed = !!part.resolved?.alphaFromLuma;
+      if (!supportsAlphaFormat(file.name) && !lumaAllowed) {
+        return ctx.status(
+          `${file.name} does not support an Alpha channel (JPEG/BMP are RGB-only). Use a .png with transparency, or enable "Luma mask" for black/white cutouts.`,
+          true,
+        );
+      }
+    }
+    ctx.status(`Loading ${ch.label} map (${file.name})…`);
+    const t = await loadPicture(file, ch.isColour);
+    if (!t) return ctx.status(`Couldn't read ${file.name}.`, true);
+    if (!ch.isColour) t.colorSpace = THREE.NoColorSpace;
+
+    remember();
+    wear(part, { [channelId]: t });
+
+    // Sync material preset overrides cleanly when user assigns Roughness, Metallic, Emissive, or Alpha maps.
+    const patch = {};
+    if (channelId === "colour") {
+      const info = inspectImageAlpha(t, file.name);
+      if (info.hasAlpha && part.resolved?.alphaMode === "OPAQUE") {
+        patch.alphaMode = "MASK";
+      }
+    } else if (channelId === "alpha") {
+      const info = inspectImageAlpha(t, file.name);
+      if (part.resolved?.alphaMode === "OPAQUE") patch.alphaMode = "MASK";
+      if (!info.hasAlpha && !part.resolved?.alphaFromLuma) {
+        ctx.status(`Loaded ${file.name} on Alpha — note: its alpha channel is fully opaque (255). Enable "Luma mask" if it is a black/white mask.`, false, true);
+      }
+    } else if (channelId === "roughness" && (part.resolved?.roughness ?? 0.85) < 0.05) {
+      patch.roughness = 1.0;
+    } else if (channelId === "metallic" && (part.resolved?.metalness ?? 0) < 0.05) {
+      patch.metalness = 1.0;
+    } else if (channelId === "orm") {
+      patch.roughness = 1.0;
+      patch.metalness = 1.0;
+    } else if (channelId === "emissive" && (part.resolved?.emissive ?? 0) < 0.05) {
+      patch.emissive = 1.5;
+    }
+
+    if (Object.keys(patch).length) {
+      const next = { ...(part.resolved || resolveMaterialPreset(part.material, null, part.meshNames)), ...patch };
+      part.resolved = next;
+      ctx.setMaterial?.(part.key, next);
+      applyPresetToMaterial(part, next);
+    }
+    ctx.changed(true);
+    findParts();
+    show();
+    if (channelId !== "alpha" || inspectImageAlpha(t, file.name).hasAlpha || part.resolved?.alphaFromLuma) {
+      const alphaNote = channelId === "colour" && inspectImageAlpha(t, file.name).hasAlpha ? " (PNG RGBA alpha detected)" : "";
+      ctx.status(`Assigned ${file.name} to ${part.label} → ${ch.label}${alphaNote}.`, false, true);
+    }
+  }
+
+  function clearChannelMap(part, channelId) {
+    remember();
+    wear(part, { [channelId]: null });
+    ctx.changed(true);
+    findParts();
+    show();
+    ctx.status(`Cleared ${channelId} map on ${part.label}.`);
+  }
+
+  // FILES for one part: auto-detect roles by filename or content.
   async function read(files) {
     const out = {}, failed = [];
     for (const f of files) {
       const { role } = pictureRole(f.name);
       const pbr = role === "other" ? pbrRole(f.name) : "";
       if (role === "other" && !pbr && files.length > 1) continue;
+      if (pbr === "alpha" && !supportsAlphaFormat(f.name)) {
+        // Still allow if user explicitly dropped it alone, otherwise skip RGB-only JPG as alpha
+        if (files.length > 1) continue;
+      }
       const isColour = role !== "normal" && (!pbr || pbr === "emissive");
       const t = await loadPicture(f, isColour);
       if (!t) failed.push(f.name);
@@ -131,13 +227,24 @@ export function texturePanel(ctx) {
     if (ctx.source() !== src) return { done: 0, failed };
     if (ready.length) {
       remember();
-      for (const [part, pictures] of ready) wear(part, pictures);
+      for (const [part, pictures] of ready) {
+        wear(part, pictures);
+        const autoPatch = {};
+        if (pictures.colour && inspectImageAlpha(pictures.colour).hasAlpha && part.resolved?.alphaMode === "OPAQUE") autoPatch.alphaMode = "MASK";
+        if (pictures.alpha && part.resolved?.alphaMode === "OPAQUE") autoPatch.alphaMode = "MASK";
+        if (pictures.emissive && (part.resolved?.emissive ?? 0) < 0.05) autoPatch.emissive = 1.5;
+        if (Object.keys(autoPatch).length) {
+          const next = { ...(part.resolved || resolveMaterialPreset(part.material, null, part.meshNames)), ...autoPatch };
+          part.resolved = next;
+          ctx.setMaterial?.(part.key, next);
+          applyPresetToMaterial(part, next);
+        }
+      }
       ctx.changed(true);
       findParts();
     }
     return { done: ready.length, failed };
   }
-  // One thing at a time, and the panel says so meanwhile.
   async function work(what) {
     if (busy || !ctx.source()) return;
     if (ctx.busy()) return ctx.status("One moment: the .blend file is still being read.", true);
@@ -155,7 +262,6 @@ export function texturePanel(ctx) {
   }
 
   // ---------- what the user does ----------
-  // Files dropped or chosen; PART: the number of the part they were dropped on.
   panel.add = async (files, part) => {
     const pictures = files.filter((f) => isPicture(f.name));
     if (!pictures.length) return ctx.status(files.length ? `${files[0].name} isn't a picture this can read. Use .png, .jpg, .tga, .bmp, .tif or .webp.` : "", true);
@@ -171,21 +277,32 @@ export function texturePanel(ctx) {
       if (part !== undefined && parts[part]) return give(parts[part], fresh);
       ctx.status(`Reading ${some(fresh.length, "picture")}…`);
       const match = matchPictures(fresh, parts.filter((p) => p.uv).map((p) => ({ id: p.id, names: namesOf(p), bare: p.bare })));
-      const { done, failed } = await put([...match.parts].map(([id, { colour, normal }]) => [parts[id], [colour, normal].filter(Boolean)]));
+      const { done, failed } = await put([...match.parts].map(([id, m]) => [
+        parts[id],
+        [m.colour, m.normal, m.roughness, m.metallic, m.orm, m.alpha, m.emissive].filter(Boolean),
+      ]));
       const open = parts.filter((p) => p.bare).length, left = match.left.filter((f) => !failed.includes(f.name));
       if (failed.length) ctx.status(`Couldn't read ${failed.slice(0, 3).join(", ")}${failed.length > 3 ? "…" : ""}.`, true);
-      else if (!done) ctx.status(`No part is called like ${fresh.length === 1 ? "that picture" : "those pictures"}. Click a part, then the picture it should get.`);
-      else ctx.status(`Put pictures on ${some(done, "part")} by name.${left.length ? ` ${some(left.length, "picture")} fit nothing: click a part, then its picture.` : open ? ` ${some(open, "part")} still ${open === 1 ? "has" : "have"} none.` : ""}`, false, true);
+      else if (!done) ctx.status(`No part is called like ${fresh.length === 1 ? "that picture" : "those pictures"}. Click a part and channel slot, then pick an image.`);
+      else ctx.status(`Mapped images onto ${some(done, "part")} by name.${left.length ? ` ${some(left.length, "picture")} unmatched.` : open ? ` ${some(open, "part")} still bare.` : ""}`, false, true);
       if (chosen === null && (left.length || !done)) chosen = (parts.find((p) => p.bare) || parts.find((p) => p.uv))?.id ?? null;
     });
   };
   async function give(part, files) {
     if (!part.uv) return ctx.status(`${part.label} has no texture coordinates, so a picture can't be put on it.`, true);
-    // A colour picture brings its surface picture along.
+    // When clicking a single image while a specific channel slot is selected, assign directly to that channel!
+    if (files.length === 1 && activeChannel && activeChannel !== "auto") {
+      const pr = pictureRole(files[0].name);
+      const pbr = pr.role === "other" ? pbrRole(files[0].name) : "";
+      // If activeChannel is explicitly non-colour (Roughness/Metallic/Alpha/Emissive/Normal/ORM), always target activeChannel!
+      if (activeChannel !== "colour" || (!pbr && pr.role !== "normal")) {
+        return assignChannelFile(part, activeChannel, files[0]);
+      }
+    }
     if (files.length === 1 && pictureRole(files[0].name).role !== "normal") {
       const about = pictureRole(files[0].name).about;
-      const mate = about && [...given, ...around].find((f) => ((r) => r.role === "normal" && r.about === about)(pictureRole(f.name)));
-      if (mate) files = [...files, mate];
+      const mates = about ? [...given, ...around].filter((f) => f !== files[0] && pictureRole(f.name).about === about && (pictureRole(f.name).role === "normal" || pbrRole(f.name))) : [];
+      if (mates.length) files = [...files, ...mates];
     }
     ctx.status(`Reading ${files[0].name}…`);
     const { done, failed } = await put([[part, files]]);
@@ -201,15 +318,16 @@ export function texturePanel(ctx) {
       return c;
     };
     remember();
-    const was = part.material, map = turned(was.map), normal = turned(was.normalMap);
+    const was = part.material;
     const now = was.clone();
-    if (map) now.map = map;
-    if (normal) now.normalMap = normal;
+    for (const prop of ["map", "normalMap", "roughnessMap", "metalnessMap", "emissiveMap", "alphaMap"]) {
+      if (was[prop]) now[prop] = turned(was[prop]);
+    }
     for (const mesh of part.meshes) mesh.material = Array.isArray(mesh.material) ? mesh.material.map((m) => (m === was ? now : m)) : now;
     ctx.changed(true);
     findParts();
     show();
-    ctx.status(`Turned ${part.label}'s picture over.`);
+    ctx.status(`Flipped ${part.label}'s image maps vertically.`);
   }
   panel.undo = () => {
     if (busy || ctx.busy() || !past.length) return;
@@ -221,13 +339,13 @@ export function texturePanel(ctx) {
     ctx.status("Undone.");
   };
 
-  // QUIET: pictures are about to be added, so don't look for any first.
   panel.open = async (quiet) => {
     if (panel.shown || !ctx.source()?.meshes.length) return;
     if (ctx.before() === false) return;
     const src = ctx.source();
     panel.shown = true;
     chosen = null;
+    activeChannel = "colour";
     findParts();
     $("texPanel").classList.remove("hidden");
     $("fixTextures").classList.add("on");
@@ -247,11 +365,14 @@ export function texturePanel(ctx) {
     const match = matchPictures(around, bare.map((p) => ({ id: p.id, names: namesOf(p), bare: true })), true);
     if (match.parts.size) {
       await work(async () => {
-        const { done } = await put([...match.parts].map(([id, { colour, normal }]) => [parts[id], [colour, normal].filter(Boolean)]));
-        if (done) ctx.status(`Found pictures for ${some(done, "part")} in the model's folder, by name. Undo takes them off.`, false, true);
+        const { done } = await put([...match.parts].map(([id, m]) => [
+          parts[id],
+          [m.colour, m.normal, m.roughness, m.metallic, m.orm, m.alpha, m.emissive].filter(Boolean),
+        ]));
+        if (done) ctx.status(`Found colour & PBR maps for ${some(done, "part")} in the model's folder. Undo takes them off.`, false, true);
       });
-    } else if (!parts.some((p) => p.uv)) ctx.status("This model has no texture coordinates, so images can't be put on it. It needs them from the program it was made in (UV unwrapping).", true);
-    else ctx.status(bare.length ? `${some(bare.length, "part")} ${bare.length === 1 ? "has" : "have"} no picture. Drop the model's images here, or click a part.` : "Every part has a picture. Click one to change it.");
+    } else if (!parts.some((p) => p.uv)) ctx.status("This model has no texture coordinates (UV unwrapping required).", true);
+    else ctx.status(bare.length ? `${some(bare.length, "part")} ${bare.length === 1 ? "has" : "have"} no picture. Pick a part and click a map slot (.png / .jpg).` : "Click a part to assign Base Color, Normal, Roughness, Metallic, Alpha (PNG) or Emissive maps.");
   };
   panel.close = () => {
     if (!panel.shown || busy) return;
@@ -266,7 +387,6 @@ export function texturePanel(ctx) {
     viewer.setFlash(null);
     viewer.setSide(0);
   }
-  // Another model was opened. SAME: the same one with other bones, whose pictures stay at hand.
   panel.forget = (same) => {
     if (panel.shown) hide();
     past = [];
@@ -276,14 +396,13 @@ export function texturePanel(ctx) {
     given = [];
     around = [];
   };
-  // The materials were changed from outside (by the .blend file): what came before can't be brought back.
   panel.refresh = () => {
     past = [];
     if (panel.shown) findParts(), show();
   };
 
   // ---------- drawing it ----------
-  const small = new WeakMap(); // image -> its thumbnail
+  const small = new WeakMap();
   function thumbnail(texture) {
     const image = texture?.image;
     if (!image?.width) return null;
@@ -317,6 +436,11 @@ export function texturePanel(ctx) {
     if (picture) el.style.backgroundImage = `url(${picture})`;
     else if (p.material.color) el.style.backgroundColor = `#${p.material.color.getHexString()}`;
     return el;
+  }
+  function textureForChannel(mat, ch) {
+    if (!mat) return null;
+    if (ch.id === "orm") return mat.roughnessMap && mat.roughnessMap === mat.metalnessMap ? mat.roughnessMap : null;
+    return mat[ch.prop] || null;
   }
   function applyPresetToMaterial(p, next) {
     const m = p.material;
@@ -360,6 +484,72 @@ export function texturePanel(ctx) {
     show();
   }
 
+  function renderMapSlots(p) {
+    const box = $("texMapSlots");
+    if (!box) return;
+    box.replaceChildren(...MAP_CHANNELS.map((ch) => {
+      const tex = textureForChannel(p.material, ch);
+      const row = make("div", `mapslot${activeChannel === ch.id ? " active" : ""}`);
+      row.dataset.channel = ch.id;
+      row.onclick = () => {
+        activeChannel = ch.id;
+        show();
+      };
+      const sw = make("span", "mswatch");
+      const thumb = tex && thumbnail(tex);
+      if (thumb) sw.style.backgroundImage = `url(${thumb})`;
+      else sw.textContent = ch.id === "alpha" ? "α" : "—";
+      const info = make("span", "minfo");
+      const alphaInfo = tex && (ch.id === "colour" || ch.id === "alpha") ? inspectImageAlpha(tex) : null;
+      const fmtBadge = tex
+        ? (alphaInfo?.hasAlpha ? "PNG·RGBA" : supportsAlphaFormat(tex.name) ? (tex.name?.split(".").pop()?.toUpperCase() || "IMG") : "RGB")
+        : (ch.id === "alpha" ? "PNG w/ Alpha" : "None");
+      info.append(make("b", "", ch.label), make("small", "", tex ? `${tex.name || "Embedded"} (${fmtBadge})` : fmtBadge));
+      const pickBtn = make("button", "", "Load");
+      pickBtn.type = "button";
+      pickBtn.disabled = busy || !p.uv;
+      pickBtn.title = `Choose a .png / .jpg image for ${ch.label}`;
+      pickBtn.onclick = (e) => {
+        e.stopPropagation();
+        activeChannel = ch.id;
+        const inp = $("texSlotInput");
+        if (!inp) return;
+        inp.accept = ch.accept;
+        inp.dataset.channel = ch.id;
+        inp.click();
+      };
+      row.append(sw, info, pickBtn);
+      if (tex) {
+        const clrBtn = make("button", "", "×");
+        clrBtn.type = "button";
+        clrBtn.disabled = busy;
+        clrBtn.title = `Remove ${ch.label} image`;
+        clrBtn.onclick = (e) => {
+          e.stopPropagation();
+          clearChannelMap(p, ch.id);
+        };
+        row.append(clrBtn);
+      }
+      // Allow dragging a file directly onto a specific map slot!
+      row.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        row.classList.add("over");
+      });
+      row.addEventListener("dragleave", () => row.classList.remove("over"));
+      row.addEventListener("drop", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        row.classList.remove("over");
+        const f = [...(e.dataTransfer?.files || [])].find((x) => isPicture(x.name));
+        if (!f) return;
+        const item = { name: f.name, path: f.name, url: URL.createObjectURL(f) };
+        given.push(item);
+        work(() => assignChannelFile(p, ch.id, item));
+      });
+      return row;
+    }));
+  }
+
   function show() {
     if (!panel.shown) return;
     viewer.setFlash(null);
@@ -380,8 +570,9 @@ export function texturePanel(ctx) {
       const tags = [];
       if (p.resolved?.celEnabled) tags.push("Cel");
       if ((p.resolved?.subsurface || 0) > 0.05) tags.push("SSS");
-      if ((p.resolved?.emissive || 0) > 0.05) tags.push("Glow");
+      if ((p.resolved?.emissive || 0) > 0.05 || p.material.emissiveMap) tags.push("Glow");
       if (p.resolved?.alphaMode && p.resolved.alphaMode !== "OPAQUE") tags.push(p.resolved.alphaMode === "MASK" ? "Alpha" : "Blend");
+      if (p.material.roughnessMap || p.material.metalnessMap) tags.push("Maps");
       const picDesc = !p.uv ? "No UV" : p.bare ? "No picture" : hasPicture(p.material) ? p.material.map.name || "Has picture" : "Clear";
       const badge = tags.length ? ` [${tags.join("+")}]` : "";
       text.append(make("b", "", p.label), make("small", "", `${presetLabel}${badge} · ${picDesc}`));
@@ -396,14 +587,16 @@ export function texturePanel(ctx) {
       return row;
     }));
     $("texParts").scrollTop = at;
-    $("texPick").classList.toggle("hidden", chosen === null); // takes room from the list
+    $("texPick").classList.toggle("hidden", chosen === null);
     if (chosen !== scrolled) $("texParts").querySelector(".sel")?.scrollIntoView({ block: "nearest" });
     scrolled = chosen;
 
     const p = chosen === null ? null : parts[chosen];
     if (!p) return;
     $("texPickName").textContent = p.label;
-    $("texFlip").disabled = busy || !hasPicture(p.material);
+    $("texFlip").disabled = busy || (!hasPicture(p.material) && !p.material.normalMap && !p.material.roughnessMap);
+    renderMapSlots(p);
+
     const presetSel = $("texPreset");
     if (presetSel) {
       if (!presetSel.options.length) {
@@ -421,6 +614,12 @@ export function texturePanel(ctx) {
     if (alphaSel) alphaSel.value = p.resolved?.alphaMode || "OPAQUE", alphaSel.disabled = busy;
     const celChk = $("texCel");
     if (celChk) celChk.checked = !!p.resolved?.celEnabled, celChk.disabled = busy;
+    const invRough = $("texInvRough");
+    if (invRough) invRough.checked = !!p.resolved?.invertRoughness, invRough.disabled = busy;
+    const alphaLuma = $("texAlphaLuma");
+    if (alphaLuma) alphaLuma.checked = !!p.resolved?.alphaFromLuma, alphaLuma.disabled = busy;
+    const invAlpha = $("texInvAlpha");
+    if (invAlpha) invAlpha.checked = !!p.resolved?.invertAlpha, invAlpha.disabled = busy;
 
     const setSlider = (id, valId, v, fmt = (x) => Number(x).toFixed(2)) => {
       const s = $(id), lbl = $(valId);
@@ -446,7 +645,7 @@ export function texturePanel(ctx) {
       .map((f) => ({ f, rank: order[pictureRole(f.name).role] })).sort((a, b) => a.rank - b.rank).slice(0, MOST);
     $("texTray").replaceChildren(...tray.map(({ f }) => {
       const b = make("button", "pic");
-      b.title = f.name;
+      b.title = `${f.name} (click to assign to ${MAP_CHANNELS.find((c) => c.id === activeChannel)?.label || "part"})`;
       b.disabled = busy || !p.uv;
       if (/\.(tga|tiff?)$/i.test(f.name)) b.append(make("span", "swatch", f.name.split(".").pop().toUpperCase()));
       else {
@@ -467,9 +666,18 @@ export function texturePanel(ctx) {
   $("texInput").onchange = () => {
     const files = [...$("texInput").files];
     $("texInput").value = "";
-    // With a part picked and one picture chosen, it's meant for that part.
     if (files.length) panel.add(files, chosen !== null && files.length === 1 ? chosen : undefined);
   };
+  $("texSlotInput")?.addEventListener("change", () => {
+    const inp = $("texSlotInput");
+    const file = inp.files?.[0];
+    const ch = inp.dataset.channel || activeChannel;
+    inp.value = "";
+    if (!file || chosen === null || !parts[chosen]) return;
+    const item = { name: file.name, path: file.name, url: URL.createObjectURL(file) };
+    given.push(item);
+    work(() => assignChannelFile(parts[chosen], ch, item));
+  });
   $("texFlip").onclick = () => chosen !== null && !busy && flip(parts[chosen]);
   $("texUndo").onclick = () => panel.undo();
   $("texClose").onclick = $("texDone").onclick = () => panel.close();
@@ -488,6 +696,18 @@ export function texturePanel(ctx) {
   $("texCel")?.addEventListener("change", (e) => {
     if (chosen === null || busy) return;
     updateMaterialOverride(parts[chosen], { celEnabled: !!e.target.checked });
+  });
+  $("texInvRough")?.addEventListener("change", (e) => {
+    if (chosen === null || busy) return;
+    updateMaterialOverride(parts[chosen], { invertRoughness: !!e.target.checked });
+  });
+  $("texAlphaLuma")?.addEventListener("change", (e) => {
+    if (chosen === null || busy) return;
+    updateMaterialOverride(parts[chosen], { alphaFromLuma: !!e.target.checked });
+  });
+  $("texInvAlpha")?.addEventListener("change", (e) => {
+    if (chosen === null || busy) return;
+    updateMaterialOverride(parts[chosen], { invertAlpha: !!e.target.checked });
   });
   for (const [id, key] of [
     ["texRough", "roughness"],
@@ -558,7 +778,6 @@ export function texturePanel(ctx) {
     return row ? Number(row.dataset.part) : undefined;
   };
 
-  // A click on the model picks the part that was hit.
   let down = null;
   const view = viewer.container;
   view.addEventListener("pointerdown", (e) => (down = panel.shown && e.button === 0 ? [e.clientX, e.clientY] : null));

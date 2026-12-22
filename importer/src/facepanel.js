@@ -1,14 +1,16 @@
-// The Face & Blendshapes panel (#facePanel): maps source morph targets and facial bones to
-// GTA VI's facial animation slots, controls morph-to-bone synthesis, and drives live lip-sync / expression tests.
-import { FACIAL_CHANNELS, autoFaceMap } from "./facemap.js";
+// The Face & Blendshapes panel (#facePanel): full ARKit 52 FACS + VRM/VRChat/MMD shape key
+// mapping, category filter, ARKit expression preset tester, morph-to-19-bone GTA VI facial rig
+// synthesis, and live lip-sync preview.
+import { ARKIT_52, ARKIT_PRESETS, FACIAL_CHANNELS, autoFaceMap } from "./facemap.js";
 
 const $ = (id) => document.getElementById(id);
-const WIDTH = 332;
+const WIDTH = 344;
 
 // ctx: { viewer, source(), faceMap(), setFaceMap(fm), preview, before(), changed(), closed(), status(msg, isErr) }
 export function facePanel(ctx) {
   const { viewer } = ctx;
   const panel = { shown: false };
+  let activeGroup = "all";
 
   function make(tag, className, text) {
     const el = document.createElement(tag);
@@ -21,11 +23,11 @@ export function facePanel(ctx) {
     if (!panel.shown) return;
     const fm = ctx.faceMap();
     const morphCount = fm?.allMorphNames?.length || 0;
-    const mappedChannels = fm?.morphs?.size || 0;
+    const arkitCount = fm?.arkit?.size || 0;
     const boneCount = fm?.bones?.size || 0;
 
     $("faceCount").textContent = morphCount || boneCount
-      ? `${mappedChannels} channels · ${morphCount} morphs · ${boneCount} bones`
+      ? `${arkitCount} / 52 ARKit · ${morphCount} morphs · ${boneCount} bones`
       : "No blendshapes or facial bones detected";
 
     const bake = $("faceBake");
@@ -37,18 +39,40 @@ export function facePanel(ctx) {
       lipBtn.classList.toggle("on", !!ctx.preview?.speaking);
       lipBtn.textContent = ctx.preview?.speaking ? "Stop Lip-Sync" : "Test Lip-Sync";
     }
+    const presetSel = $("facePresetTest");
+    if (presetSel && !presetSel.options.length) {
+      for (const name of Object.keys(ARKIT_PRESETS)) {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = `FACS: ${name[0].toUpperCase() + name.slice(1)}`;
+        presetSel.append(opt);
+      }
+    }
+    if (presetSel) presetSel.value = ctx.preview?.preset || "neutral";
 
     const list = $("faceList");
     if (!list) return;
     if (!fm || (!morphCount && !boneCount)) {
-      list.replaceChildren(make("div", "empty", "This model has no blendshapes (morph targets) or facial bones. Models with ARKit, VRM, VRChat, Blender Shape Keys, or jaw/eye bones will be auto-mapped here."));
+      list.replaceChildren(make("div", "empty", "This model has no blendshapes (morph targets) or facial bones. Models with ARKit 52, VRM, VRChat, MetaHuman, CC4, Blender Shape Keys, or jaw/eye bones will auto-map here."));
+      return;
+    }
+
+    const items = activeGroup === "viseme"
+      ? FACIAL_CHANNELS.map((c) => ({ ...c, isArkit: false }))
+      : ARKIT_52
+          .filter((c) => activeGroup === "all" || (activeGroup === "mapped" ? fm.arkit?.has?.(c.id) : c.group === activeGroup))
+          .map((c) => ({ ...c, isArkit: true }));
+
+    if (!items.length) {
+      list.replaceChildren(make("div", "empty", "No ARKit shapes matched in this filter. Switch filter to All 52 to map manually."));
       return;
     }
 
     const rows = [];
-    for (const ch of FACIAL_CHANNELS) {
+    for (const ch of items) {
       const row = make("div", "facerow");
-      const lbl = make("span", "facelbl", ch.label);
+      const lbl = make("span", "facelbl", ch.au ? `${ch.label} (${ch.au})` : ch.label);
+      lbl.title = `${ch.id}${ch.au ? ` · FACS ${ch.au}` : ""}`;
       const sel = make("select", "facesel");
       const noneOpt = document.createElement("option");
       noneOpt.value = "";
@@ -60,12 +84,18 @@ export function facePanel(ctx) {
         opt.textContent = mName;
         sel.append(opt);
       }
-      const cur = (fm.morphs.get(ch.id) || [])[0] || "";
+      const targetMap = ch.isArkit ? fm.arkit : fm.morphs;
+      const cur = (targetMap?.get?.(ch.id) || [])[0] || "";
       sel.value = cur;
       sel.disabled = morphCount === 0;
       sel.onchange = () => {
-        if (sel.value) fm.morphs.set(ch.id, [sel.value]);
-        else fm.morphs.delete(ch.id);
+        if (ch.isArkit) {
+          if (sel.value) fm.arkit.set(ch.id, [sel.value]);
+          else fm.arkit.delete(ch.id);
+        } else {
+          if (sel.value) fm.morphs.set(ch.id, [sel.value]);
+          else fm.morphs.delete(ch.id);
+        }
         ctx.setFaceMap(fm);
         ctx.changed();
         show();
@@ -92,6 +122,7 @@ export function facePanel(ctx) {
     if (!panel.shown) return;
     panel.shown = false;
     ctx.preview?.setSpeaking(false);
+    ctx.preview?.setPreset("neutral");
     $("facePanel").classList.add("hidden");
     $("faceBtn")?.classList.remove("on");
     document.body.classList.remove("facing");
@@ -105,6 +136,13 @@ export function facePanel(ctx) {
 
   $("faceClose")?.addEventListener("click", () => panel.close());
   $("faceDone")?.addEventListener("click", () => panel.close());
+  $("faceFilter")?.addEventListener("change", (e) => {
+    activeGroup = e.target.value || "all";
+    show();
+  });
+  $("facePresetTest")?.addEventListener("change", (e) => {
+    ctx.preview?.setPreset(e.target.value || "neutral");
+  });
   $("faceAuto")?.addEventListener("click", () => {
     const src = ctx.source();
     if (!src) return;
@@ -112,7 +150,7 @@ export function facePanel(ctx) {
     ctx.setFaceMap(fm);
     ctx.changed();
     show();
-    ctx.status(`Auto-mapped ${fm.morphs.size} facial channels and ${fm.bones.size} facial bones.`, false, true);
+    ctx.status(`Auto-mapped ${fm.arkit.size} / 52 ARKit blendshapes and ${fm.bones.size} facial bones.`, false, true);
   });
   $("faceBake")?.addEventListener("change", (e) => {
     const fm = ctx.faceMap();
