@@ -1,5 +1,5 @@
 <p align="center"><img src="docs/images/logo.png" width="150" alt="VicePeds logo"></p>
-<h1 align="center">VicePeds_Sad</h1>
+<h1 align="center">VicePeds_Sad (Original Mods By FrosttysBots)</h1>
 <p align="center">Play GTA VI as anyone, including characters you bring yourself.</p>
 <p align="center">
   <a href="https://github.com/FrosttysBots/VicePeds/releases/latest"><b>Download</b></a> ·
