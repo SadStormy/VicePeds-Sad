@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <fstream>
 #include <sstream>
+#include "char_config.h"
 #include "natives.h"
 #endif
 
@@ -142,6 +143,8 @@ std::vector<Profile> parseProfilesJson(const std::string& s) {
                 float num = 0.0f;
                 if (field == "enabled") {
                     readBool(s, i, prof.enabled);
+                } else if (field == "hasFpHead") {
+                    readBool(s, i, prof.hasFpHead);
                 } else if (field == "fpLayer") {
                     readString(s, i, prof.fpLayer);
                 } else if (field == "eyeHeight" && readNumber(s, i, num)) {
@@ -173,7 +176,7 @@ State evaluateState(const Profile* prof, bool fpActive, bool fpAim, bool fpVeh, 
     st.inFirstPerson = fpActive || fpAim || fpVeh;
     st.aimingFp = fpAim;
     st.inVehicleFp = fpVeh;
-    st.hasSplitHead = prof && prof->enabled && prof->headTris > 0;
+    st.hasSplitHead = prof && prof->enabled && (prof->headTris > 0 || prof->hasFpHead);
     if (prof) {
         st.eyeDeltaMeters = (prof->eyeHeight - kStockEyeHeight) + prof->eyeOffsetYCm * 0.01f;
     }
@@ -231,16 +234,34 @@ void init(const std::wstring& modsDir) {
 
 void reload() {
     g_profiles.clear();
-    if (g_modsDir.empty()) return;
-    for (const std::wstring& rel : {L"Custom Characters\\loader\\firstperson.json", L"VicePeds.firstperson.json"}) {
-        const std::string text = readWholeFile(g_modsDir + L"\\" + rel);
-        if (text.empty()) continue;
-        auto parsed = parseProfilesJson(text);
-        g_profiles.insert(g_profiles.end(), std::make_move_iterator(parsed.begin()), std::make_move_iterator(parsed.end()));
+    auto upsert = [](std::vector<Profile>&& incoming) {
+        for (auto& prof : incoming) {
+            bool replaced = false;
+            for (auto& existing : g_profiles) {
+                const bool same = (prof.modelKey != 0 && existing.modelKey == prof.modelKey) ||
+                                  (!prof.key.empty() && existing.key == prof.key);
+                if (same) {
+                    existing = std::move(prof);
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) g_profiles.push_back(std::move(prof));
+        }
+    };
+    if (!g_modsDir.empty()) {
+        const std::string loaderText = readWholeFile(g_modsDir + L"\\Custom Characters\\loader\\firstperson.json");
+        if (!loaderText.empty()) upsert(parseProfilesJson(loaderText));
+    }
+    const std::string directText = char_config::mergedSectionJson(VICE_CONFIG_FIRSTPERSON);
+    if (!directText.empty()) upsert(parseProfilesJson(directText));
+    if (!g_modsDir.empty()) {
+        const std::string storyText = readWholeFile(g_modsDir + L"\\VicePeds.firstperson.json");
+        if (!storyText.empty()) upsert(parseProfilesJson(storyText));
     }
     if (!g_profiles.empty()) {
         char buf[160];
-        std::snprintf(buf, sizeof(buf), "VicePeds: first-person loaded %zu profile(s) (head-hidden split + shadows/reflections)",
+        std::snprintf(buf, sizeof(buf), "VicePeds: first-person loaded %zu profile(s) from .character/config (head-hidden split + shadows/reflections)",
                       g_profiles.size());
         logLine(buf);
     }

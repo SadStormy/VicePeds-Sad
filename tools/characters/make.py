@@ -291,6 +291,27 @@ def make(source, name, out):
             mean = [round(x) for x in im.convert("RGB").resize((1, 1), Image.BOX).getpixel((0, 0))]
 
         about, data = {"id": cid, "name": name, "height": height, "mean": mean, "body": kind, "made": time.strftime("%Y-%m-%d"), "parts": {}}, bytearray()
+        if extra_info.get("rig") and isinstance(extra_info["rig"], dict):
+            rig_about = dict(extra_info["rig"])
+            rig_about.setdefault("target", kind)
+            rig_about.setdefault("height", height)
+            rig_about["hasFpHead"] = bool(fphead_dir)
+            about["rig"] = rig_about
+        elif extra_info:
+            rig_about = {
+                "target": kind,
+                "height": height,
+                "hasOwnSkeleton": True,
+                "hasFpHead": bool(fphead_dir),
+            }
+            if extra_info.get("source"):
+                rig_about["source"] = extra_info["source"]
+            if isinstance(extra_info.get("boneMap"), dict):
+                rig_about["boneMap"] = extra_info["boneMap"]
+                rig_about["mappedCount"] = len(extra_info["boneMap"])
+            if isinstance(extra_info.get("placed"), list) and extra_info["placed"]:
+                rig_about["placed"] = extra_info["placed"]
+            about["rig"] = rig_about
         if extra_info.get("physics"):
             about["physics"] = extra_info["physics"]
         if extra_info.get("facial"):

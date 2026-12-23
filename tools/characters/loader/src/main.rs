@@ -19,7 +19,7 @@ use vicerpf_core::hash::{joaat, name64};
 use vicerpf_core::rpf::Archive;
 use vicerpf_core::write::{self, Change};
 
-const VERSION: &str = "1.5.0";
+const VERSION: &str = "1.6.0";
 pub const LIKE: &str = "cs_lance_the_dancer"; // whose place in the lists a new person's is a copy of, and whose outfit
 pub const LIKE_WOMAN: &str = "cs_alicia"; // a woman's: one of the 906 on ambient_femalebody, Lucia's skeleton
 const LIKE_OUTFIT: u32 = 0x56E2_1FF9;
@@ -346,11 +346,14 @@ fn summarize_materials(obj: &serde_json::Map<String, Value>) -> Value {
 
 /// What the menu reads: a line per character (key, height, name, file), and one per file left out ("!", file, why).
 /// Also writes loader\physics.json, loader\facial.json, loader\materials.json, loader\firstperson.json,
-/// and extracts optional per-character material maps into loader\materials\ for VicePeds.asi & ViceCel.asi.
+/// loader\rig.json, loader\ik.json, and extracts optional per-character material maps into loader\materials\
+/// for VicePeds.asi, ViceCel.asi & ViceMaterials.dll.
 fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &str) -> Result<()> {
     let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
     let mut s = String::new();
-    let (mut phys, mut face, mut mats, mut fp) = (
+    let (mut phys, mut face, mut mats, mut fp, mut rigs, mut iks) = (
+        serde_json::Map::new(),
+        serde_json::Map::new(),
         serde_json::Map::new(),
         serde_json::Map::new(),
         serde_json::Map::new(),
@@ -364,6 +367,9 @@ fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &
             || c.physics.as_object().is_some_and(|o| !o.is_empty());
         if has_phys {
             phys.insert(key.clone(), c.physics.clone());
+        }
+        if c.rig.is_object() && !c.rig.as_object().unwrap().is_empty() {
+            rigs.insert(key.clone(), c.rig.clone());
         }
         if c.facial.is_object() && !c.facial.as_object().unwrap().is_empty() {
             face.insert(key.clone(), c.facial.clone());
@@ -393,7 +399,10 @@ fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &
             if c.ik.is_object() {
                 rec.insert("ik".into(), c.ik.clone());
             }
-            fp.insert(key, Value::Object(rec));
+            fp.insert(key.clone(), Value::Object(rec));
+        }
+        if c.ik.is_object() && !c.ik.as_object().unwrap().is_empty() {
+            iks.insert(key, c.ik.clone());
         }
     }
     for (f, why) in bad { writeln!(s, "!\t{}\t{}", clean(f), clean(why))? }
@@ -403,6 +412,8 @@ fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &
     let _ = std::fs::write(at.loader.join("facial.json"), serde_json::to_vec_pretty(&Value::Object(face))?);
     let _ = std::fs::write(at.loader.join("materials.json"), serde_json::to_vec_pretty(&Value::Object(mats))?);
     let _ = std::fs::write(at.loader.join("firstperson.json"), serde_json::to_vec_pretty(&Value::Object(fp))?);
+    let _ = std::fs::write(at.loader.join("rig.json"), serde_json::to_vec_pretty(&Value::Object(rigs))?);
+    let _ = std::fs::write(at.loader.join("ik.json"), serde_json::to_vec_pretty(&Value::Object(iks))?);
     Ok(())
 }
 
@@ -429,7 +440,7 @@ fn load(at: &Place, log: &mut String) -> Result<()> {
     let record = at.loader.join("state.json");
     let state = at.state();
     let places = || FILES.map(|f| (f, mark(&at.out(f)))).into_iter().collect::<std::collections::BTreeMap<_, _>>();
-    let runtime_jsons_present = ["list.txt", "physics.json", "facial.json", "materials.json", "firstperson.json"]
+    let runtime_jsons_present = ["list.txt", "physics.json", "facial.json", "materials.json", "firstperson.json", "rig.json", "ik.json"]
         .iter()
         .all(|f| at.loader.join(f).is_file());
     if state["for"] == now && state["places"] == json!(places()) && runtime_jsons_present {
@@ -536,6 +547,9 @@ fn run() -> Result<()> {
             let mut log = format!("CustomCharacters {VERSION}, game at {}\r\n", at.game.display());
             if !at.mods.join("ViceCel.asi").is_file() {
                 let _ = writeln!(log, "WARNING: Required Cel Shading Core mod (ViceCel.asi) is missing from {}", at.mods.display());
+            }
+            if !at.mods.join("ViceMaterials.dll").is_file() || !at.mods.join("ViceMaterials.asi").is_file() {
+                let _ = writeln!(log, "NOTE: ViceMaterials.dll / ViceMaterials.asi not found in {} (VicePeds will use its built-in .character reader)", at.mods.display());
             }
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&at, &mut log))).unwrap_or_else(|_| bail!("it stopped without a reason"));
             if let Err(e) = &r {

@@ -71,6 +71,7 @@ jobs:
           python3 tools/zdd/test_bone_protect.py
           python3 tools/zdd/test_fp_split.py
           python3 tools/zdd/test_materials_pipeline.py
+          python3 tools/zdd/test_character_config.py
 
       - name: Build and test Rust crates
         run: |
@@ -95,6 +96,10 @@ jobs:
           /tmp/fptest
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Icelshading/src -Icelshading/include tests/celtest.cpp celshading/src/cel_params.cpp celshading/src/material_loader.cpp -o /tmp/celtest
           /tmp/celtest
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Imaterials/include -Imaterials/src tests/materialstest.cpp materials/src/character_reader.cpp materials/src/materials_registry.cpp -o /tmp/materialstest
+          /tmp/materialstest
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Iplugin/src tests/iktest.cpp plugin/src/ik.cpp -o /tmp/iktest
+          /tmp/iktest
 
   windows-build:
     name: Windows MSVC full build, CTest, and release packaging

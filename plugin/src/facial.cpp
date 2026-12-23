@@ -11,6 +11,7 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include "char_config.h"
 #include "main.h"
 #include "natives.h"
 #endif
@@ -649,14 +650,30 @@ void init(const std::wstring& modsDir) {
 
 void reload() {
     g_profiles.clear();
-    if (g_modsDir.empty()) return;
-    const std::wstring customPath = g_modsDir + L"\\Custom Characters\\loader\\facial.json";
-    const std::wstring storyPath = g_modsDir + L"\\VicePeds.facial.json";
-    for (const std::wstring& path : {customPath, storyPath}) {
-        const std::string text = readWholeFile(path);
-        if (text.empty()) continue;
-        auto parsed = parseProfilesJson(text);
-        g_profiles.insert(g_profiles.end(), parsed.begin(), parsed.end());
+    auto upsert = [](const std::vector<FaceProfile>& incoming) {
+        for (const auto& prof : incoming) {
+            bool replaced = false;
+            for (auto& existing : g_profiles) {
+                const bool same = (prof.modelKey != 0 && existing.modelKey == prof.modelKey) ||
+                                  (!prof.key.empty() && existing.key == prof.key);
+                if (same) {
+                    existing = prof;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) g_profiles.push_back(prof);
+        }
+    };
+    if (!g_modsDir.empty()) {
+        const std::string customText = readWholeFile(g_modsDir + L"\\Custom Characters\\loader\\facial.json");
+        if (!customText.empty()) upsert(parseProfilesJson(customText));
+    }
+    const std::string directText = char_config::mergedSectionJson(VICE_CONFIG_FACIAL);
+    if (!directText.empty()) upsert(parseProfilesJson(directText));
+    if (!g_modsDir.empty()) {
+        const std::string storyText = readWholeFile(g_modsDir + L"\\VicePeds.facial.json");
+        if (!storyText.empty()) upsert(parseProfilesJson(storyText));
     }
 }
 

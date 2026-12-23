@@ -14,6 +14,7 @@ import {
   JOINT_TYPES,
   COLLIDER_TYPES,
   XPBD_COMPLIANCE,
+  SIMPLE_PHYSICS_PRESETS,
   availablePhysicsSlots,
   classifyPhysicsBone,
   autoPhysics,
@@ -22,6 +23,12 @@ import {
   linkPhysicsChains,
   mirrorPhysicsEntry,
   serializePhysics,
+  defaultSimplePhysicsConfig,
+  sanitizeSimplePhysicsConfig,
+  classifySimpleRegion,
+  applySimplePhysicsConfig,
+  exportPhysicsProfileJson,
+  importPhysicsProfileJson,
   projectSphereLimit,
   projectCapsuleLimit,
   projectBoxLimit,
@@ -308,6 +315,116 @@ previewV2.shake(28);
 for (let step = 0; step < 20; step++) previewV2.update(1 / 60, false);
 check(previewV2.items.every((it) => Number.isFinite(it.tipPos.x) && Number.isFinite(it.tipPos.y)), "PhysicsPreview with colliders & XPBD stays finite and stable");
 check(Object.keys(COLLIDER_TYPES).length === 4 && Object.keys(XPBD_COMPLIANCE).length === 7, "all 4 collider shapes and 7 KawaiiPhysics XPBD compliance tiers exported");
+
+// 7. Simple & Advanced Physics Configuration Mode: presets, drift-free macro scaling, region toggles, anti-clip, JSON I/O, and fit() rig/mode serialization.
+check(
+  Object.keys(SIMPLE_PHYSICS_PRESETS).length === 5 &&
+    ["natural", "anime_flow", "soft_bouncy", "firm_tactical", "subtle"].every((k) => Boolean(SIMPLE_PHYSICS_PRESETS[k])),
+  "all 5 Simple Mode style presets exported",
+);
+
+const defSimple = defaultSimplePhysicsConfig("anime_flow");
+const clampedSimple = sanitizeSimplePhysicsConfig({
+  preset: "nonexistent",
+  bounciness: 9.5,
+  softness: 0.01,
+  gravity: -2,
+  wind: 8,
+  regions: { head: false },
+  autoColliders: false,
+});
+check(
+  defSimple.preset === "anime_flow" &&
+    clampedSimple.preset === "natural" &&
+    clampedSimple.bounciness === 2.0 &&
+    clampedSimple.softness === 0.3 &&
+    clampedSimple.gravity === 0.0 &&
+    clampedSimple.wind === 2.0 &&
+    clampedSimple.regions.head === false &&
+    clampedSimple.regions.chest === true &&
+    clampedSimple.autoColliders === false,
+  "sanitizeSimplePhysicsConfig clamps bounds and normalizes invalid presets cleanly",
+);
+
+check(
+  classifySimpleRegion({ region: "chest", preset: "soft_tissue" }) === "chest" &&
+    classifySimpleRegion({ region: "head", preset: "ponytail" }) === "head" &&
+    classifySimpleRegion({ region: "pelvis", preset: "cloth" }) === "cloth" &&
+    classifySimpleRegion({ region: "head", preset: "accessory" }) === "accessory",
+  "classifySimpleRegion maps all 4 Simple Mode regions accurately",
+);
+
+// Drift-free scaling: applying repeated extreme slider sweeps and returning to natural matches a single clean application.
+const onceNatural = applySimplePhysicsConfig(phys, defaultSimplePhysicsConfig("natural"), src, TARGETS.female, fitted);
+let drifted = onceNatural.entries;
+for (const softVal of [1.8, 0.4, 1.5, 0.7, 1.9, 0.5]) {
+  drifted = applySimplePhysicsConfig(drifted, { ...defaultSimplePhysicsConfig("natural"), softness: softVal, bounciness: 1.6 }, src, TARGETS.female, fitted).entries;
+}
+const returnedNatural = applySimplePhysicsConfig(drifted, defaultSimplePhysicsConfig("natural"), src, TARGETS.female, fitted);
+check(
+  returnedNatural.entries.length === onceNatural.entries.length &&
+    returnedNatural.entries.every((e, idx) =>
+      e.stiffness === onceNatural.entries[idx].stiffness &&
+      e.damping === onceNatural.entries[idx].damping &&
+      e.maxAngle === onceNatural.entries[idx].maxAngle &&
+      e.pitchMin === onceNatural.entries[idx].pitchMin),
+  "applySimplePhysicsConfig is completely drift-free across repeated macro slider sweeps",
+);
+
+// Region toggle filtering + autoColliders toggle + antiClipSafety guard.
+const noHead = applySimplePhysicsConfig(
+  phys,
+  { ...defaultSimplePhysicsConfig("soft_bouncy"), softness: 2.0, regions: { head: false, chest: true, cloth: true, accessory: true }, autoColliders: false, antiClipSafety: true },
+  src,
+  TARGETS.female,
+  fitted,
+);
+const chestBones = noHead.entries.filter((e) => classifySimpleRegion(e) === "chest");
+const clothBones = noHead.entries.filter((e) => classifySimpleRegion(e) === "cloth");
+check(
+  noHead.entries.every((e) => classifySimpleRegion(e) !== "head") &&
+    noHead.colliders.length === 0 &&
+    chestBones.length > 0 && chestBones.every((e) => e.pitchMin >= -6) &&
+    clothBones.length > 0 && clothBones.every((e) => e.pitchMin >= -12),
+  "Simple Mode region toggle, autoColliders=false, and antiClipSafety inward stops all enforce cleanly",
+);
+
+// JSON profile export / import round-trip.
+const simpleAnime = applySimplePhysicsConfig(phys, defaultSimplePhysicsConfig("anime_flow"), src, TARGETS.female, fitted);
+const exportedJson = exportPhysicsProfileJson({
+  mode: "simple",
+  simple: simpleAnime.simple,
+  entries: simpleAnime.entries,
+  colliders: simpleAnime.colliders,
+  boneConstraints: simpleAnime.boneConstraints,
+});
+const imported = importPhysicsProfileJson(exportedJson, src, TARGETS.female);
+check(
+  imported.mode === "simple" &&
+    imported.simple.preset === "anime_flow" &&
+    imported.entries.length === simpleAnime.entries.length &&
+    imported.colliders.length === simpleAnime.colliders.length,
+  "exportPhysicsProfileJson / importPhysicsProfileJson round-trips mode, simple settings, bones & colliders",
+);
+
+// fit() embeds structured rig metadata and v2 Simple Mode physics metadata into characterswap userData.
+const fittedSimple = fit(src, map, TARGETS.female, {
+  physics: simpleAnime.entries,
+  physicsColliders: simpleAnime.colliders,
+  physicsConstraints: simpleAnime.boneConstraints,
+  physicsMode: "simple",
+  physicsSimple: simpleAnime.simple,
+});
+const csMeta = fittedSimple.root.userData.characterswap;
+check(
+  csMeta?.rig?.target === "female" &&
+    csMeta?.rig?.mappedCount > 0 &&
+    typeof csMeta?.rig?.boneMap === "object" &&
+    csMeta?.physics?.version === 2 &&
+    csMeta?.physics?.mode === "simple" &&
+    csMeta?.physics?.simple?.preset === "anime_flow",
+  "fit() embeds structured rig metadata + v2 physics.mode ('simple') + physics.simple preset into GLB userData",
+);
 
 console.log(bad ? `${bad} failed` : "all good");
 process.exit(bad ? 1 : 0);

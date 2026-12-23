@@ -10,6 +10,8 @@
 #include <windows.h>
 #include <objbase.h>
 #include <wincodec.h>
+#include "../../materials/include/vicematerials_api.h"
+#include "../../materials/src/character_reader.h"
 #endif
 
 namespace vicecel {
@@ -214,6 +216,19 @@ uint64_t MaterialLoader::computeWatchedMaterialsStamp() const {
     };
     mix(fileWriteTimeW(modsDir_ + L"\\Custom Characters\\loader\\materials.json"));
     mix(fileWriteTimeW(modsDir_ + L"\\VicePeds.materials.json"));
+    {
+        const std::wstring customDir = modsDir_ + L"\\Custom Characters";
+        WIN32_FIND_DATAW fd{};
+        const HANDLE find = FindFirstFileW((customDir + L"\\*.character").c_str(), &fd);
+        if (find != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                    mix(fileWriteTimeW(customDir + L"\\" + fd.cFileName));
+                }
+            } while (FindNextFileW(find, &fd));
+            FindClose(find);
+        }
+    }
     if (!shaderDir_.empty()) {
         WIN32_FIND_DATAW fd{};
         const HANDLE find = FindFirstFileW((shaderDir_ + L"\\materials\\*.json").c_str(), &fd);
@@ -242,13 +257,74 @@ int MaterialLoader::reload() {
     }
 
     std::vector<std::pair<std::string, std::string>> sources;
+    int embeddedTex = 0;
+
+    // 1. Lowest priority: extracted loader/materials.json fallback
     if (!modsDir.empty()) {
         const std::string loaderJson = readWholeFileW(modsDir + L"\\Custom Characters\\loader\\materials.json");
         if (!loaderJson.empty()) sources.emplace_back("loader/materials.json", loaderJson);
+    }
 
+    // 2. Primary authoritative source for Custom Characters: direct .character headers via ViceMaterials.dll
+    //    (or built-in GTA6CHAR reader fallback when ViceMaterials.dll is not loaded).
+    bool usedMaterialsDll = false;
+    if (HMODULE vmMod = GetModuleHandleW(L"ViceMaterials.dll")) {
+        if (const auto getter = reinterpret_cast<ViceMaterialsGetApiFn>(GetProcAddress(vmMod, "ViceMaterials_GetApi"))) {
+            if (const ViceMaterialsApi* api = getter(); api && api->apiVersion >= VICEMATERIALS_API_VERSION && api->getCharacterConfigJson) {
+                if (!modsDir.empty() && api->setModsDir) api->setModsDir(modsDir.c_str());
+                if (api->reload) api->reload();
+                const uint32_t need = api->getCharacterConfigJson(0, VICE_CONFIG_MATERIALS, nullptr, 0);
+                if (need > 0) {
+                    std::string merged(static_cast<size_t>(need) + 1u, '\0');
+                    api->getCharacterConfigJson(0, VICE_CONFIG_MATERIALS, merged.data(), need + 1u);
+                    merged.resize(need);
+                    sources.emplace_back("ViceMaterials.dll(.character)", std::move(merged));
+                }
+                if (api->getDiagnostics) {
+                    ViceMaterialsDiagnostics d{};
+                    d.size = sizeof(d);
+                    api->getDiagnostics(&d);
+                    embeddedTex += d.embeddedTexturesAvailable;
+                }
+                usedMaterialsDll = true;
+            }
+        }
+    }
+    if (!usedMaterialsDll && !modsDir.empty()) {
+        const std::wstring customDir = modsDir + L"\\Custom Characters";
+        WIN32_FIND_DATAW fd{};
+        const HANDLE find = FindFirstFileW((customDir + L"\\*.character").c_str(), &fd);
+        if (find != INVALID_HANDLE_VALUE) {
+            std::string directMap = "{";
+            bool first = true;
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                char fnUtf8[MAX_PATH * 3 + 1]{};
+                WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, fnUtf8, static_cast<int>(sizeof(fnUtf8)), nullptr, nullptr);
+                vicematerials::CharacterRecord rec{};
+                if (vicematerials::readCharacterFileW(customDir + L"\\" + fd.cFileName, fnUtf8, rec, nullptr)) {
+                    if (rec.parts.count("matmask") > 0) ++embeddedTex;
+                    if (rec.parts.count("emissive") > 0) ++embeddedTex;
+                    if (rec.hasMaterials && !rec.materialsJson.empty()) {
+                        if (!first) directMap.push_back(',');
+                        first = false;
+                        directMap += "\"" + rec.keyHex + "\":" + rec.materialsJson;
+                    }
+                }
+            } while (FindNextFileW(find, &fd));
+            FindClose(find);
+            directMap.push_back('}');
+            if (!first) sources.emplace_back("direct:.character", std::move(directMap));
+        }
+    }
+
+    // 3. Story-slot replacements (Jason / Lucia)
+    if (!modsDir.empty()) {
         const std::string storyJson = readWholeFileW(modsDir + L"\\VicePeds.materials.json");
         if (!storyJson.empty()) sources.emplace_back("VicePeds.materials.json", storyJson);
     }
+
+    // 4. Highest priority: user drop-in overrides under mods\ViceCel\materials\*.json
     if (!shaderDir.empty()) {
         WIN32_FIND_DATAW fd{};
         const HANDLE find = FindFirstFileW((shaderDir + L"\\materials\\*.json").c_str(), &fd);
@@ -266,8 +342,8 @@ int MaterialLoader::reload() {
 
     std::vector<MaterialProfile> merged = mergeJsonSources(sources);
 
-    // Count & validate any referenced per-character mask/emissive PNG assets on disk.
-    int verifiedTex = 0;
+    // Count & validate any referenced per-character mask/emissive PNG assets on disk (plus embedded .character maps).
+    int verifiedTex = embeddedTex;
     for (const auto& p : merged) {
         for (const std::string& rel : {p.maskPath, p.emissivePath}) {
             if (rel.empty()) continue;

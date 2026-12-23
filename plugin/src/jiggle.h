@@ -163,6 +163,7 @@ struct SpringState {
 struct Profile {
     std::string key;        // lowercase hex model key, or "jason" / "lucia"
     uint64_t modelKey = 0;  // parsed hex key when key is 16 hex digits
+    std::string configMode; // "simple", "advanced", or "" (legacy v1)
     std::vector<BoneConfig> bones;  // sorted by chainDepth so parents step before children
     std::vector<ColliderConfig> colliders;
     std::vector<BoneConstraintConfig> boneConstraints;

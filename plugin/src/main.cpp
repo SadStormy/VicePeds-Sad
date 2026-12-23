@@ -22,6 +22,7 @@
 
 #include "bone_budget.h"
 #include "cel_bridge.h"
+#include "char_config.h"
 #include "custom.h"
 #include "facial.h"
 #include "firstperson.h"
@@ -969,14 +970,17 @@ void buildSettings(Page& p) {
                        },
                        -1, "Custom material emissive intensity & HDR bloom",
                        cel_bridge::connected() ? cel_bridge::emissiveLabel(cel_bridge::emissiveLevel()) : "Needs ViceCel.asi"});
-    p.items.push_back({"Reload materials & shaders", [] {
+    p.items.push_back({"Reload .character configs & shaders", [] {
+                           char_config::reload();
                            const int n = cel_bridge::reloadProfiles();
                            jiggle::reload();
                            facial::reload();
                            firstperson::reload();
-                           notifyf("Reloaded %d material profile(s), physics, facial & ViceCel D3D12 shader", n);
+                           ik::reload();
+                           notifyf("Reloaded %d material(s), physics, rig, facial, FP & IK (%s)",
+                                   n, char_config::statusSummary().c_str());
                        },
-                       -1, "Hot-reloads materials.json, toon_ramp.png, cel_core.hlsl, physics & facial",
+                       -1, "Materials Loader (" + char_config::statusSummary() + ") — reloads .character, shader & LUT",
                        "Reload"});
     p.items.push_back(heading("For testing the mod"));
     p.items.push_back({"Clearance diagnostic", [] {
@@ -1779,6 +1783,7 @@ void onUnload() {
     ik::clearAll();
     firstperson::clearAll();
     cel_bridge::onUnload();
+    char_config::onUnload();
     lead::remove();
 }
 
@@ -1792,9 +1797,10 @@ void scriptMain() {
                                      : modsSlash;
     follow::init(modsSlash);
     vh_ext::init();
+    char_config::init(modsDir);
     jiggle::init(modsDir);
     facial::init(modsDir);
-    ik::init();
+    ik::init(modsDir);
     firstperson::init(modsDir);
     const bool hasCelCore = cel_bridge::init(modsDir);
     if (!hasCelCore) {
@@ -1809,13 +1815,15 @@ void scriptMain() {
         g_characters = now.loaded;
         const std::wstring mods = custom::folder().substr(0, custom::folder().find_last_of(L"\\/") + 1);
         const auto there = [&](const wchar_t* rel) { return GetFileAttributesW((mods + rel).c_str()) != INVALID_FILE_ATTRIBUTES; };
-        char line[360];
+        char line[440];
         snprintf(line, sizeof(line),
                  "VicePeds: custom characters: loader %s, %zu loaded, %zu left out, %zu waiting for a restart; "
-                 "CustomCharacters.dll %s, vicerpf_mods.dll %s, ViceCel.asi %s, rpf\\common.rpf %s",
+                 "CustomCharacters.dll %s, vicerpf_mods.dll %s, ViceCel.asi %s, ViceMaterials.dll %s, ViceMaterials.asi %s, rpf\\common.rpf %s",
                  now.loader ? "installed" : "missing", now.loaded.size(), now.leftOut.size(), now.added.size(),
                  there(L"CustomCharacters.dll") ? "there" : "MISSING", there(L"vicerpf_mods.dll") ? "there" : "MISSING",
                  hasCelCore ? cel_bridge::modVersion() : "MISSING (REQUIRED)",
+                 char_config::dllConnected() ? char_config::modVersion() : (there(L"ViceMaterials.dll") ? "there" : "built-in"),
+                 there(L"ViceMaterials.asi") ? "there" : "absent",
                  there(L"rpf\\common.rpf") ? "there" : "missing");
         logLine(line);
         for (const custom::LeftOut& c : now.leftOut) {
@@ -1823,9 +1831,24 @@ void scriptMain() {
             logLine(line);
         }
     }
-    std::vector<std::pair<uint64_t, float>> heights;
-    for (const custom::Loaded& c : g_characters) heights.push_back({c.key, c.height});
-    follow::setHeights(std::move(heights));
+    auto syncCharacterHeights = [&]() {
+        std::vector<std::pair<uint64_t, float>> heights;
+        for (const custom::Loaded& c : g_characters) heights.push_back({c.key, c.height});
+        // Enrich or override heights directly from .character rig headers so freshly exported .character configs stay authoritative.
+        for (const auto& [key, h] : char_config::characterHeights()) {
+            bool found = false;
+            for (auto& kv : heights) {
+                if (kv.first == key) {
+                    kv.second = h;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) heights.push_back({key, h});
+        }
+        follow::setHeights(std::move(heights));
+    };
+    syncCharacterHeights();
     probe::init(g_module);
     buildStaticPages();
     indexCharacters();
@@ -1835,6 +1858,7 @@ void scriptMain() {
     LARGE_INTEGER simFreq{}, simPrev{};
     QueryPerformanceFrequency(&simFreq);
     QueryPerformanceCounter(&simPrev);
+    ULONGLONG lastCharHotCheck = GetTickCount64();
     for (;;) {
         LARGE_INTEGER simNow{};
         QueryPerformanceCounter(&simNow);
@@ -1872,6 +1896,21 @@ void scriptMain() {
             const Page& p = g_pages[g_stack.back()];
             if (p.sel >= 0 && p.sel < static_cast<int>(p.items.size())) show = p.items[p.sel].model;
         }
+        // Live hot-reload of .character configs (Materials, Physics, Rig, Facial, FP, IK) when updated on disk.
+        {
+            const ULONGLONG nowTick = GetTickCount64();
+            if (nowTick - lastCharHotCheck >= 2500ull) {
+                lastCharHotCheck = nowTick;
+                if (char_config::checkHotReload()) {
+                    cel_bridge::reloadProfiles();
+                    jiggle::reload();
+                    facial::reload();
+                    firstperson::reload();
+                    ik::reload();
+                    syncCharacterHeights();
+                }
+            }
+        }
         follow::tick(g_adjustCamera && g_stack.empty() && preview::state() == preview::State::None);
         movement::tick(follow::modelHeight(), follow::active());
         // Drive First-Person state, Hand/Foot IK, unlimited jiggle physics, ARKit 52 facial animation, and ViceCel Core.
@@ -1880,9 +1919,9 @@ void scriptMain() {
             const std::vector<Ped>& spawned = people::active();
             firstperson::tick(me);
             const bool inFp = firstperson::active();
-            ik::tick(me, spawned);
             auto& budget = bone_budget::shared();
             budget.beginFrame();
+            ik::tick(me, spawned, &budget);
             jiggle::tick(me, spawned, simDt);
             facial::tick(me, spawned, simDt, budget, inFp);
             budget.commit(

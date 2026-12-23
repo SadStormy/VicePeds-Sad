@@ -891,7 +891,9 @@ export function serializePhysics(entries, extras = null) {
 
   const rawCols = Array.isArray(extras?.colliders) ? extras.colliders : [];
   const rawLinks = Array.isArray(extras?.boneConstraints) ? extras.boneConstraints : [];
-  if (!rawCols.length && !rawLinks.length && extras?.version !== 2) return bones;
+  const hasMode = extras?.mode === "simple" || extras?.mode === "advanced";
+  const hasSimple = !!(extras?.simple && typeof extras.simple === "object");
+  if (!rawCols.length && !rawLinks.length && !hasMode && !hasSimple && extras?.version !== 2) return bones;
 
   const colliders = rawCols
     .filter((c) => c && c.bone && COLLIDER_TYPES[c.type])
@@ -920,7 +922,289 @@ export function serializePhysics(entries, extras = null) {
 
   return {
     version: 2,
+    ...(hasMode ? { mode: extras.mode } : {}),
+    ...(hasSimple ? { simple: sanitizeSimplePhysicsConfig(extras.simple) } : {}),
     bones,
+    colliders,
+    boneConstraints,
+  };
+}
+
+// ============================================================================
+// Simple & Advanced Physics Configuration Mode (Presets, Drift-Free Macro Scaling, JSON I/O)
+// ============================================================================
+
+export const SIMPLE_PHYSICS_PRESETS = {
+  natural: {
+    id: "natural",
+    label: "Natural",
+    summary: "Balanced weight, smooth settle",
+    bounciness: 0.90,
+    softness: 0.90,
+    gravity: 1.00,
+    wind: 0.75,
+    autoColliders: true,
+    clothCohesion: true,
+    antiClipSafety: true,
+  },
+  anime_flow: {
+    id: "anime_flow",
+    label: "Anime Flow",
+    summary: "Fluid hair & skirt drift, crisp wind",
+    bounciness: 1.15,
+    softness: 1.25,
+    gravity: 0.95,
+    wind: 1.30,
+    autoColliders: true,
+    clothCohesion: true,
+    antiClipSafety: true,
+  },
+  soft_bouncy: {
+    id: "soft_bouncy",
+    label: "Soft & Bouncy",
+    summary: "Lively inertia, elastic rebound",
+    bounciness: 1.45,
+    softness: 1.35,
+    gravity: 0.85,
+    wind: 1.00,
+    autoColliders: true,
+    clothCohesion: true,
+    antiClipSafety: true,
+  },
+  firm_tactical: {
+    id: "firm_tactical",
+    label: "Firm / Tactical",
+    summary: "Tight armor & strap control",
+    bounciness: 0.55,
+    softness: 0.55,
+    gravity: 0.75,
+    wind: 0.35,
+    autoColliders: true,
+    clothCohesion: false,
+    antiClipSafety: true,
+  },
+  subtle: {
+    id: "subtle",
+    label: "Subtle GTA",
+    summary: "Gentle motion matching stock peds",
+    bounciness: 0.65,
+    softness: 0.70,
+    gravity: 0.60,
+    wind: 0.50,
+    autoColliders: true,
+    clothCohesion: true,
+    antiClipSafety: true,
+  },
+};
+
+export function defaultSimplePhysicsConfig(presetId = "natural") {
+  const p = SIMPLE_PHYSICS_PRESETS[presetId] || SIMPLE_PHYSICS_PRESETS.natural;
+  return {
+    preset: p.id,
+    bounciness: p.bounciness,
+    softness: p.softness,
+    gravity: p.gravity,
+    wind: p.wind,
+    regions: {
+      head: true,
+      chest: true,
+      cloth: true,
+      accessory: true,
+    },
+    autoColliders: p.autoColliders,
+    clothCohesion: p.clothCohesion,
+    antiClipSafety: p.antiClipSafety,
+  };
+}
+
+export function sanitizeSimplePhysicsConfig(raw) {
+  const base = defaultSimplePhysicsConfig(raw?.preset);
+  if (!raw || typeof raw !== "object") return base;
+  const clamp = (v, lo, hi, fb) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? +THREE.MathUtils.clamp(n, lo, hi).toFixed(2) : fb;
+  };
+  const r = raw.regions && typeof raw.regions === "object" ? raw.regions : {};
+  return {
+    preset: SIMPLE_PHYSICS_PRESETS[raw.preset] ? raw.preset : base.preset,
+    bounciness: clamp(raw.bounciness, 0.2, 2.0, base.bounciness),
+    softness: clamp(raw.softness, 0.3, 2.0, base.softness),
+    gravity: clamp(raw.gravity, 0.0, 2.0, base.gravity),
+    wind: clamp(raw.wind, 0.0, 2.0, base.wind),
+    regions: {
+      head: r.head !== false,
+      chest: r.chest !== false,
+      cloth: r.cloth !== false,
+      accessory: r.accessory !== false,
+    },
+    autoColliders: raw.autoColliders !== false,
+    clothCohesion: raw.clothCohesion !== false,
+    antiClipSafety: raw.antiClipSafety !== false,
+  };
+}
+
+// Classifies any physics bone entry into one of the 4 user-friendly Simple Mode regions.
+export function classifySimpleRegion(entry) {
+  if (!entry) return "accessory";
+  if (entry.region === "chest" || entry.preset === "soft_tissue") {
+    return entry.region === "pelvis" ? "cloth" : "chest";
+  }
+  if (entry.region === "head" || entry.preset === "hair_soft" || entry.preset === "ponytail") {
+    return entry.preset === "accessory" ? "accessory" : "head";
+  }
+  if (entry.preset === "cloth" || entry.region === "pelvis" || entry.region === "torso" || entry.region === "arm" || entry.region === "leg") {
+    return entry.preset === "accessory" ? "accessory" : "cloth";
+  }
+  return "accessory";
+}
+
+// Deterministically derives active bones, body colliders, and XPBD links from an immutable base bone pool
+// and Simple Mode settings—preventing floating-point compounding drift across repeated slider drags.
+export function applySimplePhysicsConfig(baseEntries, simpleRaw, src, target, fitted = null) {
+  const cfg = sanitizeSimplePhysicsConfig(simpleRaw);
+  const pool = Array.isArray(baseEntries) ? baseEntries : [];
+
+  const bounce = cfg.bounciness;
+  const soft = cfg.softness;
+  const grav = cfg.gravity;
+  const wind = cfg.wind;
+
+  const active = [];
+  for (const raw of pool) {
+    if (!raw) continue;
+    const grp = classifySimpleRegion(raw);
+    if (!cfg.regions[grp]) continue;
+
+    // Derive from the bone's clean preset baseline (or its initial base snapshot) so repeated calls never drift.
+    const presetBase = PHYSICS_PRESETS[raw.preset] || PHYSICS_PRESETS.accessory;
+    const baseStiff = Number(raw._baseStiffness ?? raw.stiffness ?? presetBase.stiffness);
+    const baseDamp = Number(raw._baseDamping ?? raw.damping ?? presetBase.damping);
+    const baseInertia = Number(raw._baseInertia ?? raw.inertia ?? presetBase.inertia);
+    const baseGrav = Number(raw._baseGravity ?? raw.gravity ?? presetBase.gravity);
+    const baseWind = Number(raw._baseWind ?? raw.wind ?? presetBase.wind ?? 0.25);
+    const baseAngle = Number(raw._baseMaxAngle ?? raw.maxAngle ?? presetBase.maxAngle);
+    const basePitchMin = Number(raw._basePitchMin ?? raw.pitchMin ?? presetBase.pitchMin ?? -baseAngle);
+    const basePitchMax = Number(raw._basePitchMax ?? raw.pitchMax ?? presetBase.pitchMax ?? baseAngle);
+    const baseYawMax = Number(raw._baseYawMax ?? raw.yawMax ?? presetBase.yawMax ?? Math.round(baseAngle * 0.65));
+    const baseStretch = Number(raw._baseStretch ?? raw.stretch ?? presetBase.stretch ?? 0);
+
+    // Higher softness -> lower stiffness & slightly wider cone; higher bounciness -> lower damping & higher inertia.
+    const stiff = +THREE.MathUtils.clamp(baseStiff / Math.pow(soft, 0.85), 2, 60).toFixed(1);
+    const damp = +THREE.MathUtils.clamp(baseDamp / Math.pow(bounce, 0.55), 0.08, 0.92).toFixed(3);
+    const inertia = +THREE.MathUtils.clamp(baseInertia * Math.pow(bounce, 0.65), 0.2, 2.5).toFixed(2);
+    const gravity = +THREE.MathUtils.clamp(baseGrav * grav, 0, 2.5).toFixed(2);
+    const windAmt = +THREE.MathUtils.clamp(baseWind * wind, 0, 2.0).toFixed(2);
+    const maxAngle = +THREE.MathUtils.clamp(baseAngle * (0.72 + 0.28 * soft), 5, 85).toFixed(1);
+    let pitchMin = +THREE.MathUtils.clamp(basePitchMin * (0.78 + 0.22 * soft), -maxAngle, 0).toFixed(1);
+    const pitchMax = +THREE.MathUtils.clamp(basePitchMax * (0.72 + 0.28 * soft), 0, maxAngle).toFixed(1);
+    const yawMax = +THREE.MathUtils.clamp(baseYawMax * (0.75 + 0.25 * soft), 2, maxAngle).toFixed(1);
+    const stretch = baseStretch > 0 ? +THREE.MathUtils.clamp(baseStretch * Math.pow(bounce, 0.5), 0, 0.12).toFixed(4) : 0;
+
+    if (cfg.antiClipSafety) {
+      if (grp === "chest") pitchMin = Math.max(pitchMin, -6);
+      else if (grp === "cloth") pitchMin = Math.max(pitchMin, -12);
+      else if (grp === "head") pitchMin = Math.max(pitchMin, -28);
+    }
+
+    active.push({
+      ...raw,
+      stiffness: stiff,
+      damping: damp,
+      inertia,
+      gravity,
+      wind: windAmt,
+      maxAngle,
+      pitchMin,
+      pitchMax,
+      yawMin: -yawMax,
+      yawMax,
+      stretch,
+      _baseStiffness: baseStiff,
+      _baseDamping: baseDamp,
+      _baseInertia: baseInertia,
+      _baseGravity: baseGrav,
+      _baseWind: baseWind,
+      _baseMaxAngle: baseAngle,
+      _basePitchMin: basePitchMin,
+      _basePitchMax: basePitchMax,
+      _baseYawMax: baseYawMax,
+      _baseStretch: baseStretch,
+    });
+  }
+
+  const linked = src ? linkPhysicsChains(src, active) : active;
+  const colliders = cfg.autoColliders && linked.length && target ? autoBodyColliders(target, fitted) : [];
+  const boneConstraints = cfg.clothCohesion && linked.length >= 2 && src ? autoBoneConstraints(linked, src, fitted) : [];
+  return { entries: linked, colliders, boneConstraints, simple: cfg };
+}
+
+export function exportPhysicsProfileJson({ mode = "advanced", simple = null, entries = [], colliders = [], boneConstraints = [] }) {
+  const payload = serializePhysics(entries, {
+    version: 2,
+    mode: mode === "simple" ? "simple" : "advanced",
+    simple: simple ? sanitizeSimplePhysicsConfig(simple) : null,
+    colliders,
+    boneConstraints,
+  });
+  return JSON.stringify(payload, null, 2);
+}
+
+export function importPhysicsProfileJson(jsonText, src, target) {
+  const parsed = JSON.parse(String(jsonText || ""));
+  const rawBones = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.bones) ? parsed.bones : null;
+  if (!rawBones) throw new Error("Physics JSON must be a bone array or v2 object with a 'bones' array.");
+
+  const byName = new Map((src?.info || []).map((b, i) => [b.name, i]));
+  const validSlots = new Set(availablePhysicsSlots(target, { includeOverflow: true }).map((s) => s.game));
+  const usedGame = new Set();
+  const entries = [];
+
+  for (const b of rawBones) {
+    if (!b || typeof b !== "object") continue;
+    const gameBone = b.gameBone || b.bone;
+    if (!gameBone || (validSlots.size && !validSlots.has(gameBone)) || usedGame.has(gameBone)) continue;
+    const srcName = b.sourceName || b.source || "";
+    const idx = byName.has(srcName) ? byName.get(srcName) : (Number.isInteger(b.sourceIndex) ? b.sourceIndex : -1);
+    if (src && (idx < 0 || idx >= src.bones.length)) continue;
+    usedGame.add(gameBone);
+    const base = makePhysicsEntry(
+      idx,
+      src ? src.info[idx].name : (srcName || gameBone),
+      gameBone,
+      b.region || "torso",
+      PHYSICS_PRESETS[b.preset] ? b.preset : "accessory",
+    );
+    entries.push({
+      ...base,
+      ...b,
+      sourceIndex: idx,
+      sourceName: src ? src.info[idx].name : (srcName || gameBone),
+      gameBone,
+      jointType: JOINT_TYPES[b.jointType] ? b.jointType : base.jointType,
+    });
+  }
+
+  const linked = src ? linkPhysicsChains(src, entries) : entries;
+  const colliders = Array.isArray(parsed?.colliders)
+    ? parsed.colliders.filter((c) => c && COLLIDER_TYPES[c.type] && c.bone).map((c) => makeBodyCollider(c))
+    : [];
+  const boneSet = new Set(linked.map((e) => e.gameBone));
+  const boneConstraints = Array.isArray(parsed?.boneConstraints)
+    ? parsed.boneConstraints
+        .filter((l) => l && l.boneA && l.boneB && l.boneA !== l.boneB && (!boneSet.size || (boneSet.has(l.boneA) && boneSet.has(l.boneB))))
+        .map((l, idx) => ({
+          id: l.id || `xpbd_imp_${idx}`,
+          boneA: l.boneA,
+          boneB: l.boneB,
+          restLength: Math.max(0.01, Number(l.restLength) || 0.12),
+          compliance: XPBD_COMPLIANCE[l.compliance] ? l.compliance : "leather",
+        }))
+    : [];
+
+  return {
+    mode: parsed?.mode === "simple" ? "simple" : "advanced",
+    simple: parsed?.simple ? sanitizeSimplePhysicsConfig(parsed.simple) : defaultSimplePhysicsConfig(),
+    entries: linked,
     colliders,
     boneConstraints,
   };

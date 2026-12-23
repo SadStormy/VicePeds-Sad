@@ -347,6 +347,60 @@ int main() {
         [&](Ped, int) {});
     check(rotClrs == 16, "evicted 16 NPC slots explicitly cleared via pedBoneRotationClear");
 
+    // 11. Verify v2 physics JSON parsing for Simple & Advanced configuration modes ("mode" + "simple" object).
+    {
+        const std::string modeJson = R"({
+            "abcdef0123456789": {
+                "version": 2,
+                "mode": "simple",
+                "simple": {
+                    "preset": "anime_flow",
+                    "bounciness": 1.15,
+                    "softness": 1.25,
+                    "gravity": 0.95,
+                    "wind": 1.30,
+                    "regions": {"head": true, "chest": true, "cloth": true, "accessory": false},
+                    "autoColliders": true,
+                    "clothCohesion": true,
+                    "antiClipSafety": true
+                },
+                "bones": [
+                    {"bone": "Ponytail_Root", "region": "head", "jointType": "ball", "stiffness": 9.5, "damping": 0.28, "maxAngle": 55}
+                ],
+                "colliders": [
+                    {"name": "Head", "type": "sphere", "bone": "SKEL_Head", "offset": [0, 0.05, 0], "radius": 0.11}
+                ],
+                "boneConstraints": []
+            },
+            "lucia": {
+                "version": 2,
+                "mode": "advanced",
+                "bones": [
+                    {"bone": "SEC_L_Full_Breast", "region": "chest", "jointType": "elliptical", "stiffness": 20.0, "damping": 0.42, "pitchMin": -6, "pitchMax": 20}
+                ]
+            },
+            "jason": [
+                {"bone": "Ponytail_Root", "stiffness": 12.0, "damping": 0.35}
+            ]
+        })";
+        const auto modeProfiles = jiggle::parseProfilesJson(modeJson);
+        check(modeProfiles.size() == 3, "parsed 3 profiles covering simple v2, advanced v2, and legacy v1 array");
+        bool sawSimple = false, sawAdvanced = false, sawLegacy = false;
+        for (const auto& p : modeProfiles) {
+            if (p.key == "abcdef0123456789") {
+                sawSimple = (p.configMode == "simple" && p.bones.size() == 1 && p.colliders.size() == 1 &&
+                             p.bones[0].boneName == "Ponytail_Root");
+            } else if (p.key == "lucia") {
+                sawAdvanced = (p.configMode == "advanced" && p.bones.size() == 1 &&
+                               p.bones[0].jointType == jiggle::JointType::Elliptical);
+            } else if (p.key == "jason") {
+                sawLegacy = (p.configMode.empty() && p.bones.size() == 1);
+            }
+        }
+        check(sawSimple && sawAdvanced && sawLegacy,
+              "v2 mode ('simple'/'advanced') and nested 'simple' object parsed cleanly alongside legacy v1 arrays");
+    }
+
     printf("%s\n", bad ? "SOME FAILED" : "all good");
     return bad ? 1 : 0;
 }

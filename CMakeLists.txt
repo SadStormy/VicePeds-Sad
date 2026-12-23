@@ -15,15 +15,41 @@ if(NOT EXISTS "${VICEHOOK_SDK}/lib/ViceHook.lib")
   message(FATAL_ERROR "No ViceHook SDK at ${VICEHOOK_SDK}: git clone https://github.com/0x000NULL/vicehook external/vicehook")
 endif()
 
+# Resident Shared Library: ViceMaterials.dll (direct .character Materials & Character Config Loader C-ABI v1).
+add_library(ViceMaterials SHARED
+  materials/src/dll_main.cpp
+  materials/src/character_reader.cpp
+  materials/src/materials_registry.cpp)
+target_include_directories(ViceMaterials PRIVATE materials/include materials/src)
+target_link_libraries(ViceMaterials PRIVATE windowscodecs ole32)
+target_compile_definitions(ViceMaterials PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+target_compile_options(ViceMaterials PRIVATE /W4 /WX /utf-8)
+
+# ViceHook ASI Plugin: ViceMaterials.asi (shadow-copied hot-reload watcher & standalone .character material driver).
+# Distinct ARCHIVE_OUTPUT_NAME and PDB_NAME prevent MSVC .lib/.exp/.pdb collisions with ViceMaterials.dll.
+add_library(ViceMaterialsAsi SHARED
+  materials/src/asi_main.cpp
+  celshading/src/cel_params.cpp)
+set_target_properties(ViceMaterialsAsi PROPERTIES
+  OUTPUT_NAME "ViceMaterials"
+  SUFFIX ".asi"
+  ARCHIVE_OUTPUT_NAME "ViceMaterialsAsi"
+  PDB_NAME "ViceMaterialsAsi")
+target_include_directories(ViceMaterialsAsi PRIVATE "${VICEHOOK_SDK}/inc" materials/include materials/src celshading/include celshading/src)
+target_link_libraries(ViceMaterialsAsi PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib")
+target_compile_definitions(ViceMaterialsAsi PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+target_compile_options(ViceMaterialsAsi PRIVATE /W4 /WX /utf-8)
+
 # Standalone Core Mod: ViceCel.asi (Cel Shading / Toon-Anime, Skin SSS, Emissive Bloom, Alpha Edge Refinement).
 # Required by VicePeds.asi before launching GTA VI.
 add_library(ViceCel SHARED
   celshading/src/main.cpp
   celshading/src/cel_params.cpp
   celshading/src/material_loader.cpp
-  celshading/src/d3d12_pass.cpp)
+  celshading/src/d3d12_pass.cpp
+  materials/src/character_reader.cpp)
 set_target_properties(ViceCel PROPERTIES SUFFIX ".asi")
-target_include_directories(ViceCel PRIVATE "${VICEHOOK_SDK}/inc" celshading/include celshading/src)
+target_include_directories(ViceCel PRIVATE "${VICEHOOK_SDK}/inc" celshading/include celshading/src materials/include materials/src)
 target_link_libraries(ViceCel PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib" d3d12 dxgi windowscodecs ole32)
 target_compile_definitions(ViceCel PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(ViceCel PRIVATE /W4 /WX /utf-8)
@@ -51,12 +77,15 @@ add_library(VicePeds SHARED
   plugin/src/facial.cpp
   plugin/src/ik.cpp
   plugin/src/firstperson.cpp
+  plugin/src/char_config.cpp
   plugin/src/cel_bridge.cpp
   celshading/src/cel_params.cpp
   celshading/src/material_loader.cpp
+  materials/src/character_reader.cpp
+  materials/src/materials_registry.cpp
   plugin/src/art.rc)
 set_target_properties(VicePeds PROPERTIES SUFFIX ".asi")
-target_include_directories(VicePeds PRIVATE "${VICEHOOK_SDK}/inc" celshading/include celshading/src)
+target_include_directories(VicePeds PRIVATE "${VICEHOOK_SDK}/inc" celshading/include celshading/src materials/include materials/src)
 # MinHook, for lead.cpp: the same release vicerpf_mods uses.
 include(FetchContent)
 FetchContent_Declare(minhook GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git GIT_TAG v1.3.3)
@@ -128,6 +157,20 @@ target_include_directories(celtest PRIVATE celshading/include celshading/src)
 target_compile_definitions(celtest PRIVATE VP_UNIT_TEST NOMINMAX)
 target_compile_options(celtest PRIVATE /W4 /WX /utf-8)
 add_test(NAME celshading COMMAND celtest)
+
+# Checks ViceMaterials GTA6CHAR .character binary reader, SHA-256 blob verification, multi-source priority merge, and C-ABI data conversion.
+add_executable(materialstest tests/materialstest.cpp materials/src/character_reader.cpp materials/src/materials_registry.cpp)
+target_include_directories(materialstest PRIVATE materials/include materials/src)
+target_compile_definitions(materialstest PRIVATE VP_UNIT_TEST NOMINMAX)
+target_compile_options(materialstest PRIVATE /W4 /WX /utf-8)
+add_test(NAME materials COMMAND materialstest)
+
+# Checks per-character Hand & Foot IK calibration JSON parsing from .character headers & legacy firstperson.json.
+add_executable(iktest tests/iktest.cpp plugin/src/ik.cpp)
+target_include_directories(iktest PRIVATE plugin/src)
+target_compile_definitions(iktest PRIVATE VP_UNIT_TEST NOMINMAX)
+target_compile_options(iktest PRIVATE /W4 /WX /utf-8)
+add_test(NAME ik COMMAND iktest)
 
 # mods\CustomCharacters.dll: runs the loader of mods\Custom Characters before the game starts (tools/characters/loader;
 # the program it runs is built there with cargo build --release), and verifies ViceCel.asi is installed before launch.

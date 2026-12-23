@@ -947,6 +947,8 @@ export function fit(src, map, target, options = {}) {
     }
 
     const serializedPhysics = serializePhysics(physList, {
+      mode: options.physicsMode || null,
+      simple: options.physicsSimple || null,
       colliders: physColliders,
       boneConstraints: physConstraints,
     });
@@ -962,14 +964,29 @@ export function fit(src, map, target, options = {}) {
     const serializedMaterials = serializeMaterials(src, options.materials);
     const materialSummary = Object.keys(serializedMaterials).length ? summarizeCharacterMaterials(serializedMaterials) : null;
     const serializedFacial = serializeFacial(faceMap, usedFacialBones);
+    const serializedBoneMap = Object.fromEntries([...map].map(([slot, i]) => [slot, src.bones[i].name]));
+    const serializedPlaced = [...placed.keys()];
+    const serializedRig = {
+      target: target.kind,
+      source: src.fileName,
+      height: +height.toFixed(3),
+      heightMode: options.heightMode || "model",
+      boneCount: src.bones.length,
+      mappedCount: map.size,
+      boneMap: serializedBoneMap,
+      ...(serializedPlaced.length ? { placed: serializedPlaced } : {}),
+      hasOwnSkeleton: true,
+      hasFpHead: !!serializedFirstPerson.enabled && serializedFirstPerson.headTris > 0,
+    };
 
     root.userData.characterswap = {
       tool: "VicePeds Importer",
       target: target.kind,
       source: src.fileName,
       height: +height.toFixed(3),
-      boneMap: Object.fromEntries([...map].map(([slot, i]) => [slot, src.bones[i].name])),
-      ...(placed.size ? { placed: [...placed.keys()] } : {}),
+      boneMap: serializedBoneMap,
+      ...(serializedPlaced.length ? { placed: serializedPlaced } : {}),
+      rig: serializedRig,
       ...(hasPhysics ? { physics: serializedPhysics } : {}),
       ...(Object.keys(serializedMaterials).length ? { materials: serializedMaterials, materialSummary } : {}),
       ...(serializedFacial ? { facial: serializedFacial } : {}),

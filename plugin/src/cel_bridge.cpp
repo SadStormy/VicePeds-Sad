@@ -10,6 +10,7 @@
 #include <map>
 #include <sstream>
 
+#include "char_config.h"
 #include "follow.h"
 #include "main.h"
 #include "natives.h"
@@ -169,6 +170,11 @@ int reloadProfiles() {
         std::vector<std::pair<std::string, std::string>> sources;
         const std::string loaderJson = readWholeFile(g_modsDir + L"\\Custom Characters\\loader\\materials.json");
         if (!loaderJson.empty()) sources.emplace_back("loader/materials.json", loaderJson);
+
+        // Authoritative direct .character + ViceMaterials.dll merged materials (overrides stale loader/materials.json).
+        const std::string directCharJson = char_config::mergedSectionJson(VICE_CONFIG_MATERIALS);
+        if (!directCharJson.empty()) sources.emplace_back(".character/ViceMaterials", directCharJson);
+
         const std::string storyJson = readWholeFile(g_modsDir + L"\\VicePeds.materials.json");
         if (!storyJson.empty()) sources.emplace_back("VicePeds.materials.json", storyJson);
 
@@ -191,8 +197,9 @@ int reloadProfiles() {
         g_api->reloadMaterials();
     }
 
-    char buf[192];
-    std::snprintf(buf, sizeof(buf), "VicePeds: loaded %zu character material profile(s) (Alpha/SSS/Emissive/Cel)", g_profiles.size());
+    char buf[224];
+    std::snprintf(buf, sizeof(buf), "VicePeds: loaded %zu character material profile(s) (%s)",
+                  g_profiles.size(), char_config::statusSummary().c_str());
     logLine(buf);
     return static_cast<int>(g_profiles.size());
 }

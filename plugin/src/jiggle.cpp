@@ -12,6 +12,7 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include "char_config.h"
 #include "main.h"
 #include "natives.h"
 #include "swap.h"
@@ -1172,7 +1173,9 @@ std::vector<Profile> parseProfilesJson(const std::string& s) {
                 skipWs(s, i);
                 if (i >= s.size() || s[i] != ':') break;
                 ++i;
-                if (field == "bones") {
+                if (field == "mode") {
+                    readString(s, i, prof.configMode);
+                } else if (field == "bones") {
                     parseBonesArray(s, i, prof.bones);
                 } else if (field == "colliders") {
                     parseCollidersArray(s, i, prof.colliders);
@@ -1295,12 +1298,31 @@ void init(const std::wstring& modsDir) {
 void reload() {
     g_profiles.clear();
     g_peds.clear();
-    if (g_modsDir.empty()) return;
-    for (const std::wstring& rel : {L"Custom Characters\\loader\\physics.json", L"VicePeds.physics.json"}) {
-        const std::string text = readWholeFile(g_modsDir + L"\\" + rel);
-        if (text.empty()) continue;
-        auto loaded = parseProfilesJson(text);
-        g_profiles.insert(g_profiles.end(), std::make_move_iterator(loaded.begin()), std::make_move_iterator(loaded.end()));
+    auto upsert = [](std::vector<Profile>&& incoming) {
+        for (auto& prof : incoming) {
+            bool replaced = false;
+            for (auto& existing : g_profiles) {
+                const bool same = (prof.modelKey != 0 && existing.modelKey == prof.modelKey) ||
+                                  (!prof.key.empty() && existing.key == prof.key);
+                if (same) {
+                    existing = std::move(prof);
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) g_profiles.push_back(std::move(prof));
+        }
+    };
+    if (!g_modsDir.empty()) {
+        const std::string loaderText = readWholeFile(g_modsDir + L"\\Custom Characters\\loader\\physics.json");
+        if (!loaderText.empty()) upsert(parseProfilesJson(loaderText));
+    }
+    // Primary authoritative source: direct .character physics headers (and story-slot merges) via ViceMaterials.dll.
+    const std::string directText = char_config::mergedSectionJson(VICE_CONFIG_PHYSICS);
+    if (!directText.empty()) upsert(parseProfilesJson(directText));
+    if (!g_modsDir.empty()) {
+        const std::string storyText = readWholeFile(g_modsDir + L"\\VicePeds.physics.json");
+        if (!storyText.empty()) upsert(parseProfilesJson(storyText));
     }
     if (!g_profiles.empty()) {
         size_t totalBones = 0, totalCols = 0, totalLinks = 0;
@@ -1311,7 +1333,7 @@ void reload() {
         }
         char buf[224];
         snprintf(buf, sizeof(buf),
-                 "VicePeds: jiggle loaded %zu profile(s) (%zu bones, %zu colliders, %zu XPBD links, slot cap %d, ViceHook pose=%s)",
+                 "VicePeds: jiggle loaded %zu profile(s) from .character/config (%zu bones, %zu colliders, %zu XPBD links, slot cap %d, ViceHook pose=%s)",
                  g_profiles.size(), totalBones, totalCols, totalLinks, g_tuning.boneSlotCap,
                  vh_ext::hasBoneRotation() ? "ready" : "unavailable");
         logLine(buf);

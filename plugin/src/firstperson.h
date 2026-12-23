@@ -24,6 +24,7 @@ struct Profile {
     std::string key;          // 16-hex model key or "jason" / "lucia"
     uint64_t modelKey = 0;
     bool enabled = false;
+    bool hasFpHead = false;
     std::string fpLayer = "eyewear";
     float eyeHeight = 1.68f;  // metres above feet
     float eyeOffsetYCm = 0.0f;

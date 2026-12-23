@@ -13,7 +13,15 @@ import { rigPanel } from "./rigpanel.js";
 import { texturePanel } from "./texturepanel.js";
 import { isPicture } from "./materials.js";
 import { MATERIAL_PRESETS, resolveMaterialPreset } from "./materialpresets.js";
-import { autoPhysics, autoBodyColliders, autoBoneConstraints, PhysicsPreview } from "./physics.js";
+import {
+  autoPhysics,
+  autoBodyColliders,
+  autoBoneConstraints,
+  defaultSimplePhysicsConfig,
+  sanitizeSimplePhysicsConfig,
+  applySimplePhysicsConfig,
+  PhysicsPreview,
+} from "./physics.js";
 import { physicsPanel } from "./physicspanel.js";
 import { autoFaceMap, FacialPreview } from "./facemap.js";
 import { facePanel } from "./facepanel.js";
@@ -26,12 +34,23 @@ const host = window.csHost || null;
 const $ = (id) => document.getElementById(id);
 
 const defaultIkConfig = () => ({ handGripOffsetMm: [0, 0, 0], handScale: 1.0, footSoleOffsetCm: 0.0 });
+const preferredPhysicsMode = () => {
+  try {
+    return localStorage.getItem("cs-phys-mode") === "advanced" ? "advanced" : "simple";
+  } catch {
+    return "simple";
+  }
+};
 
 const state = {
   src: null,
   map: new Map(),
   placed: new Map(), // joints put in place by hand: slot -> share of the height (placing.js), or null for a guess
-  physics: [], // dynamic jiggle bone mappings
+  physicsMode: preferredPhysicsMode(), // "simple" | "advanced"
+  physicsSimple: defaultSimplePhysicsConfig("natural"),
+  physicsBase: [], // clean detected base bone pool for non-destructive Simple Mode toggles & drift-free scaling
+  physicsAdvancedEdited: false,
+  physics: [], // active dynamic jiggle bone mappings
   physicsColliders: [], // KawaiiPhysics body collision limits (sphere/capsule/box/planar)
   physicsConstraints: [], // KawaiiPhysics XPBD bone-to-bone distance constraints
   physicsPreview: null,
@@ -51,7 +70,7 @@ const state = {
   selected: null,
 };
 window.__cs = state; // for debugging from the dev tools
-state.lib = { THREE, fit, autoMap, autoPhysics, autoBodyColliders, autoBoneConstraints, autoFaceMap, defaultFirstPersonConfig, TARGETS, bakeMesh, loadFiles, describeSource, EXPORTERS, open: (...a) => openFiles(...a) };
+state.lib = { THREE, fit, autoMap, autoPhysics, autoBodyColliders, autoBoneConstraints, applySimplePhysicsConfig, autoFaceMap, defaultFirstPersonConfig, TARGETS, bakeMesh, loadFiles, describeSource, EXPORTERS, open: (...a) => openFiles(...a) };
 
 const viewer = new Viewer($("canvas"));
 viewer.setFloor(state.target.feetY);
@@ -117,9 +136,18 @@ $("target").onchange = () => {
   if (state.src) {
     list($("checks"), checkSource(state.src, state.target));
     if (state.src.bones.length) {
-      state.physics = autoPhysics(state.src, state.map, state.target);
-      state.physicsColliders = state.physics.length ? autoBodyColliders(state.target) : [];
-      state.physicsConstraints = state.physics.length ? autoBoneConstraints(state.physics, state.src) : [];
+      const detected = autoPhysics(state.src, state.map, state.target);
+      state.physicsBase = detected;
+      if (state.physicsMode === "simple" && !state.physicsAdvancedEdited) {
+        const applied = applySimplePhysicsConfig(detected, state.physicsSimple, state.src, state.target);
+        state.physics = applied.entries;
+        state.physicsColliders = applied.colliders;
+        state.physicsConstraints = applied.boneConstraints;
+      } else {
+        state.physics = detected;
+        state.physicsColliders = detected.length ? autoBodyColliders(state.target) : [];
+        state.physicsConstraints = detected.length ? autoBoneConstraints(detected, state.src) : [];
+      }
     }
     physicsUI.refresh();
   }
@@ -558,9 +586,29 @@ const physicsUI = physicsPanel({
   target: () => state.target,
   fitted: () => state.fitted,
   map: () => state.map,
+  mode: () => state.physicsMode,
+  setMode(m) {
+    state.physicsMode = m === "advanced" ? "advanced" : "simple";
+    try { localStorage.setItem("cs-phys-mode", state.physicsMode); } catch {}
+    saveExtras();
+  },
+  simpleConfig: () => state.physicsSimple,
+  setSimpleConfig(cfg) {
+    state.physicsSimple = sanitizeSimplePhysicsConfig(cfg);
+    saveExtras();
+  },
+  baseEntries: () => state.physicsBase,
+  setBaseEntries(next) {
+    state.physicsBase = Array.isArray(next) ? next : [];
+  },
+  advancedEdited: () => state.physicsAdvancedEdited,
+  setAdvancedEdited(on) {
+    state.physicsAdvancedEdited = !!on;
+  },
   entries: () => state.physics,
   setEntries(next) {
     state.physics = next;
+    state.physicsAdvancedEdited = true;
     saveExtras();
     showFix();
     refit(true);
@@ -568,13 +616,29 @@ const physicsUI = physicsPanel({
   colliders: () => state.physicsColliders,
   setColliders(next) {
     state.physicsColliders = next;
+    state.physicsAdvancedEdited = true;
     saveExtras();
     refit(true);
   },
   constraints: () => state.physicsConstraints,
   setConstraints(next) {
     state.physicsConstraints = next;
+    state.physicsAdvancedEdited = true;
     saveExtras();
+    refit(true);
+  },
+  applyAll({ mode, simple, entries, colliders, constraints, advancedEdited }) {
+    if (mode === "simple" || mode === "advanced") {
+      state.physicsMode = mode;
+      try { localStorage.setItem("cs-phys-mode", state.physicsMode); } catch {}
+    }
+    if (simple) state.physicsSimple = sanitizeSimplePhysicsConfig(simple);
+    if (Array.isArray(entries)) state.physics = entries;
+    if (Array.isArray(colliders)) state.physicsColliders = colliders;
+    if (Array.isArray(constraints)) state.physicsConstraints = constraints;
+    if (typeof advancedEdited === "boolean") state.physicsAdvancedEdited = advancedEdited;
+    saveExtras();
+    showFix();
     refit(true);
   },
   shake() {
@@ -583,6 +647,9 @@ const physicsUI = physicsPanel({
   },
   setWind(on) {
     state.physicsPreview?.setWind?.(on);
+  },
+  resetPose() {
+    state.physicsPreview?.reset?.();
   },
   before() {
     if (fixing) return false;
@@ -724,13 +791,29 @@ function setSource(src, sameLook) {
   if (!sameLook) state.materials = loadSavedMaterials(src);
   const savedPhys = src.bones.length ? loadSavedPhysics(src) : null;
   if (savedPhys) {
+    state.physicsMode = savedPhys.mode || preferredPhysicsMode();
+    state.physicsSimple = savedPhys.simple || defaultSimplePhysicsConfig("natural");
+    state.physicsBase = savedPhys.base?.length ? savedPhys.base : savedPhys.bones;
+    state.physicsAdvancedEdited = !!savedPhys.advancedEdited;
     state.physics = savedPhys.bones;
     state.physicsColliders = savedPhys.colliders;
     state.physicsConstraints = savedPhys.boneConstraints;
   } else {
-    state.physics = src.bones.length ? autoPhysics(src, state.map, state.target) : [];
-    state.physicsColliders = state.physics.length ? autoBodyColliders(state.target) : [];
-    state.physicsConstraints = state.physics.length ? autoBoneConstraints(state.physics, src) : [];
+    state.physicsMode = preferredPhysicsMode();
+    state.physicsSimple = defaultSimplePhysicsConfig("natural");
+    state.physicsAdvancedEdited = false;
+    const detected = src.bones.length ? autoPhysics(src, state.map, state.target) : [];
+    state.physicsBase = detected;
+    if (state.physicsMode === "simple" && detected.length) {
+      const applied = applySimplePhysicsConfig(detected, state.physicsSimple, src, state.target);
+      state.physics = applied.entries;
+      state.physicsColliders = applied.colliders;
+      state.physicsConstraints = applied.boneConstraints;
+    } else {
+      state.physics = detected;
+      state.physicsColliders = detected.length ? autoBodyColliders(state.target) : [];
+      state.physicsConstraints = detected.length ? autoBoneConstraints(detected, src) : [];
+    }
   }
   state.faceMap = loadSavedFace(src) ?? autoFaceMap(src);
   state.firstPerson = loadSavedFirstPerson(src) ?? defaultFirstPersonConfig(src);
@@ -755,6 +838,10 @@ function saveExtras() {
   try {
     localStorage.setItem(`cs-phys:${suf}`, JSON.stringify({
       version: 2,
+      mode: state.physicsMode,
+      simple: state.physicsSimple,
+      advancedEdited: state.physicsAdvancedEdited,
+      base: state.physicsBase,
       bones: state.physics,
       colliders: state.physicsColliders,
       boneConstraints: state.physicsConstraints,
@@ -786,17 +873,22 @@ function loadSavedPhysics(src) {
     if (!raw) return null;
     const byName = new Map(src.info.map((b, i) => [b.name, i]));
     const parsed = JSON.parse(raw);
-    const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.bones) ? parsed.bones : null);
-    if (!arr) return null;
-    const bones = arr
+    const resolveList = (list) => (Array.isArray(list) ? list : [])
       .map((e) => {
         const idx = byName.has(e.sourceName) ? byName.get(e.sourceName) : e.sourceIndex;
         return Number.isInteger(idx) && idx >= 0 && idx < src.bones.length && e.gameBone ? { ...e, sourceIndex: idx } : null;
       })
       .filter(Boolean);
+    const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.bones) ? parsed.bones : null);
+    if (!arr) return null;
+    const bones = resolveList(arr);
+    const base = Array.isArray(parsed?.base) ? resolveList(parsed.base) : bones;
     const colliders = Array.isArray(parsed?.colliders) ? parsed.colliders : (bones.length ? autoBodyColliders(state.target) : []);
     const boneConstraints = Array.isArray(parsed?.boneConstraints) ? parsed.boneConstraints : [];
-    return { bones, colliders, boneConstraints };
+    const mode = parsed?.mode === "simple" || parsed?.mode === "advanced" ? parsed.mode : preferredPhysicsMode();
+    const simple = sanitizeSimplePhysicsConfig(parsed?.simple);
+    const advancedEdited = !!parsed?.advancedEdited;
+    return { mode, simple, advancedEdited, base, bones, colliders, boneConstraints };
   } catch {
     return null;
   }
@@ -1147,6 +1239,8 @@ function doFit() {
       height: Number($("heightValue").value),
       placed: state.placed,
       physics: state.physics,
+      physicsMode: state.physicsMode,
+      physicsSimple: state.physicsSimple,
       physicsColliders: state.physicsColliders,
       physicsConstraints: state.physicsConstraints,
       materials: state.materials,

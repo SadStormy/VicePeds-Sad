@@ -44,6 +44,10 @@ NAMES = os.path.join(ROOT, "tools", "data", "names.txt")
 MOD_LOADER = os.path.join(ROOT, "build", "modloader", "Release", "vicerpf_mods.dll")  # makes the game open what is in mods\\rpf
 VICECEL_MOD = os.path.join(ROOT, "build", "Release", "ViceCel.asi")  # required Cel Shading / SSS / Emissive / Alpha Core mod
 VICECEL_SHADER = os.path.join(ROOT, "celshading", "shaders", "cel_core.hlsl")
+VICECEL_MANIFEST = os.path.join(ROOT, "celshading", "ViceCel.manifest.ini")
+VICEMATERIALS_DLL = os.path.join(ROOT, "build", "Release", "ViceMaterials.dll")
+VICEMATERIALS_ASI = os.path.join(ROOT, "build", "Release", "ViceMaterials.asi")
+VICEMATERIALS_MANIFEST = os.path.join(ROOT, "materials", "ViceMaterials.manifest.ini")
 OWN = " (own proportions)"  # after the name of one with a skeleton of its own, so that it doesn't replace the other fit
 PACKS, STORE = "packs.rpf", "data/ttdb/peds/ttdb_peds_3_3.ttpf"
 FILES = (PACKS, STORE)  # what a character is made of, under the game folder and under mods\rpf
@@ -124,6 +128,8 @@ PHYSICS_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.physics.json")
 FACIAL_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.facial.json")
 MATERIAL_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.materials.json")
 FIRSTPERSON_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.firstperson.json")
+RIG_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.rig.json")
+IK_PROFILES = os.path.join(os.path.dirname(RPF), "VicePeds.ik.json")
 
 
 def camera_profile(entry):
@@ -225,9 +231,9 @@ def summarize_materials(info):
 
 
 def write_runtime_profiles(entry):
-    """Write Jason/Lucia runtime profiles (physics, facial, materials, firstperson) alongside VicePeds.camera."""
+    """Write Jason/Lucia runtime profiles (physics, facial, materials, firstperson, rig, ik) alongside VicePeds.camera."""
     slots = slots_of(entry)
-    phys, face, mats, fp = {}, {}, {}, {}
+    phys, face, mats, fp, rig, ik = {}, {}, {}, {}, {}, {}
     for t, meta in slots.items():
         glb = source(meta)
         info = {}
@@ -253,7 +259,24 @@ def write_runtime_profiles(entry):
             if info.get("ik"):
                 fp_rec["ik"] = info["ik"]
             fp[t] = fp_rec
-    for path, obj in ((PHYSICS_PROFILES, phys), (FACIAL_PROFILES, face), (MATERIAL_PROFILES, mats), (FIRSTPERSON_PROFILES, fp)):
+        if info.get("rig") and isinstance(info["rig"], dict):
+            rig[t] = info["rig"]
+        elif info:
+            rig[t] = {
+                "target": info.get("target") or ("female" if t == "lucia" else "male"),
+                "height": info.get("height") or meta.get("height"),
+                "hasOwnSkeleton": bool(meta.get("own")),
+            }
+        if info.get("ik") and isinstance(info["ik"], dict):
+            ik[t] = info["ik"]
+    for path, obj in (
+        (PHYSICS_PROFILES, phys),
+        (FACIAL_PROFILES, face),
+        (MATERIAL_PROFILES, mats),
+        (FIRSTPERSON_PROFILES, fp),
+        (RIG_PROFILES, rig),
+        (IK_PROFILES, ik),
+    ):
         try:
             tmp = path + ".new"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -500,35 +523,44 @@ def exchange(new, new_root):
 NEWEST = "left as it is; the start-up".encode("utf-16-le")
 
 
+def _deploy_if_present(src, dst):
+    if not os.path.isfile(src):
+        return os.path.isfile(dst)
+    try:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(src, dst + ".new")
+        os.replace(dst + ".new", dst)
+    except OSError:
+        if os.path.exists(dst + ".new"):
+            os.remove(dst + ".new")
+    return os.path.isfile(dst)
+
+
 def place_vicecel_core(mods=None):
-    """Deploy required ViceCel.asi (Cel Shading / SSS / Emissive / Alpha Core mod) and cel_core.hlsl into VODKA's mods folder."""
+    """Deploy required ViceCel.asi (Cel Shading / SSS / Emissive / Alpha Core mod), manifest, and cel_core.hlsl."""
     mods_dir = mods or os.path.dirname(RPF)
-    dst_asi = os.path.join(mods_dir, "ViceCel.asi")
-    if os.path.isfile(VICECEL_MOD):
-        try:
-            os.makedirs(mods_dir, exist_ok=True)
-            shutil.copyfile(VICECEL_MOD, dst_asi + ".new")
-            os.replace(dst_asi + ".new", dst_asi)
-        except OSError:
-            if os.path.exists(dst_asi + ".new"):
-                os.remove(dst_asi + ".new")
-    if os.path.isfile(VICECEL_SHADER):
-        try:
-            dst_shader = os.path.join(mods_dir, "ViceCel", "cel_core.hlsl")
-            os.makedirs(os.path.dirname(dst_shader), exist_ok=True)
-            shutil.copyfile(VICECEL_SHADER, dst_shader + ".new")
-            os.replace(dst_shader + ".new", dst_shader)
-        except OSError:
-            pass
-    return os.path.isfile(dst_asi)
+    ok = _deploy_if_present(VICECEL_MOD, os.path.join(mods_dir, "ViceCel.asi"))
+    _deploy_if_present(VICECEL_SHADER, os.path.join(mods_dir, "ViceCel", "cel_core.hlsl"))
+    _deploy_if_present(VICECEL_MANIFEST, os.path.join(mods_dir, "ViceCel.manifest.ini"))
+    return ok
+
+
+def place_vicematerials_loader(mods=None):
+    """Deploy ViceMaterials.dll, ViceMaterials.asi, and manifest for direct .character material & config loading."""
+    mods_dir = mods or os.path.dirname(RPF)
+    ok_dll = _deploy_if_present(VICEMATERIALS_DLL, os.path.join(mods_dir, "ViceMaterials.dll"))
+    ok_asi = _deploy_if_present(VICEMATERIALS_ASI, os.path.join(mods_dir, "ViceMaterials.asi"))
+    _deploy_if_present(VICEMATERIALS_MANIFEST, os.path.join(mods_dir, "ViceMaterials.manifest.ini"))
+    return ok_dll and ok_asi
 
 
 def place_mod_loader(mods=None):
     """Without vicerpf_mods.dll in VODKA's mods folder the game never sees mods\\rpf. One that is there stays, unless it is an
     older one, which can't open rebuilt files when VODKA is on drive G: (every one before 1.0.1, another mod's too).
-    Also deploys required ViceCel.asi (Cel Shading Core mod) beside it."""
+    Also deploys required ViceCel.asi and ViceMaterials.dll/.asi beside it."""
     if not place_vicecel_core(mods):
         print("warning: ViceCel.asi could not be deployed to mods folder; install ViceCel.asi before launching GTA VI", file=sys.stderr)
+    place_vicematerials_loader(mods)
     to = os.path.join(mods or os.path.dirname(RPF), os.path.basename(MOD_LOADER))
     if not os.path.isfile(MOD_LOADER):
         return os.path.exists(to)

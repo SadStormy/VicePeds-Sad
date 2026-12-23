@@ -131,10 +131,11 @@
   #placePanel b, #animPanel .top b { font: 600 14px/1.3 var(--head); }
   #placePanel b { display: block; margin-bottom: 2px; }
   #placePanel p { margin: 0 0 10px; color: var(--dim); font-size: 12px; }
-  #texPanel, #physPanel, #facePanel, #fpPanel { top: var(--under, 64px); bottom: 24px; width: 344px; padding: 16px; display: flex; flex-direction: column; gap: 10px; z-index: 6; }
+  #texPanel, #facePanel, #fpPanel { top: var(--under, 64px); bottom: 24px; width: 344px; padding: 16px; display: flex; flex-direction: column; gap: 10px; z-index: 6; }
+  #physPanel { top: var(--under, 64px); bottom: 24px; width: 372px; padding: 15px 16px; display: flex; flex-direction: column; gap: 9px; z-index: 6; }
   #texPanel .top, #physPanel .top, #facePanel .top, #fpPanel .top { display: flex; align-items: center; gap: 8px; }
   #texPanel .top b, #physPanel .top b, #facePanel .top b, #fpPanel .top b { font: 600 16px/1.3 var(--head); }
-  #texPanel .top span, #physPanel .top span, #facePanel .top span, #fpPanel .top span { flex: 1; color: var(--dim); font-size: 12px; text-align: right; }
+  #texPanel .top span, #physPanel .top span, #facePanel .top span, #fpPanel .top span { flex: 1; color: var(--dim); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
   #texPanel .top button, #physPanel .top button, #facePanel .top button, #fpPanel .top button { padding: 2px 8px; background: none; color: var(--dim); }
   #texPanel p, #physPanel p, #facePanel p, #fpPanel p { margin: 0; color: var(--dim); font-size: 12px; }
   #texPanel .row, #physPanel .row, #facePanel .row, #fpPanel .row { display: flex; gap: 6px; align-items: center; }
@@ -144,7 +145,7 @@
   .part { display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 8px; background: none; text-align: left; }
   .part.sel { background: var(--hover); } .part.over { background: var(--hover); border-color: var(--pink); }
   .swatch { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 6px; background: #3a2f46 center / cover; object-fit: cover; color: var(--dim); font-size: 11px; }
-  .part .text { min-width: 0; } .part b, .part small, .pic small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .part .text { min-width: 0; flex: 1; } .part b, .part small, .pic small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .part b { font-weight: 600; } .part small, .pic small { color: var(--dim); font-size: 11px; } .part.bare small { color: var(--peach); }
   #texPick, #physEdit, #faceTestBox, #fpIkBox { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
   #texPick { overflow-y: auto; max-height: 62%; }
@@ -158,7 +159,7 @@
   .mapslot button { font-size: 11px; padding: 2px 7px; }
   #texPick .row b, #physEdit .row b { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #texPick .row button, #physEdit .row button { font-size: 12px; padding: 4px 10px; }
-  .matgrid, .physgrid { display: grid; grid-template-columns: 74px 1fr 48px; gap: 4px 6px; align-items: center; font-size: 11px; color: var(--soft); }
+  .matgrid, .physgrid { display: grid; grid-template-columns: 78px 1fr 48px; gap: 4px 6px; align-items: center; font-size: 11px; color: var(--soft); }
   .matgrid input[type=range], .physgrid input[type=range] { width: 100%; padding: 0; background: none; }
   .matgrid span:nth-child(3n), .physgrid span:nth-child(3n) { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
   #texMatBox select, #physEdit select, #physColEdit select, #physLinkEdit select, #physRegionFilter, #faceFilter, #facePresetTest, #fpLayer { width: 100%; padding: 4px 6px; font-size: 12px; }
@@ -166,10 +167,40 @@
   .facerow .facelbl { font-size: 12px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .facerow .facesel { width: 100%; padding: 3px 6px; font-size: 12px; min-width: 0; }
   #facePanel .check, #fpPanel .check, #texPanel .check, #physPanel .check { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--soft); cursor: pointer; }
+  .physmode { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border-radius: 10px; background: rgba(16, 12, 23, .72); border: 1px solid var(--line); }
+  .physmode button { padding: 6px 8px; font-size: 12px; font-weight: 600; border-radius: 7px; background: transparent; color: var(--dim); }
+  .physmode button.on { background: linear-gradient(135deg, rgba(255, 122, 162, .26), rgba(127, 216, 208, .16)); color: var(--text); border-color: rgba(255, 122, 162, .45); }
+  #physSimpleView { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 2px; }
+  #physAdvView { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  .physcard { background: rgba(37, 29, 49, .68); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; display: flex; flex-direction: column; gap: 7px; }
+  .physcard-head { display: flex; align-items: center; justify-content: space-between; font: 600 11px/1.2 var(--head); letter-spacing: .04em; text-transform: uppercase; color: var(--dim); }
+  .physcard-head button { padding: 2px 7px; font-size: 10px; text-transform: none; letter-spacing: 0; }
+  .physpresets { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .physpreset { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 7px 8px; text-align: left; border-radius: 8px; background: rgba(27, 21, 37, .72); border: 1px solid var(--line); }
+  .physpreset:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .physpreset b { font-size: 12px; font-weight: 600; color: var(--text); }
+  .physpreset small { font-size: 10px; color: var(--dim); line-height: 1.25; }
+  .physpreset.on { background: rgba(255, 122, 162, .16); border-color: var(--pink); }
+  .physpreset.on b { color: #ffd4e3; }
+  .physregions { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .physreg { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; background: rgba(27, 21, 37, .65); border: 1px solid var(--line); font-size: 11px; color: var(--dim); text-align: left; }
+  .physreg .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #5a4c6a; }
+  .physreg.on { background: rgba(127, 216, 208, .14); border-color: rgba(127, 216, 208, .45); color: var(--text); }
+  .physreg.on .dot { background: var(--aqua); }
+  .physreg .cnt { margin-left: auto; font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .physnotice { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 8px; background: rgba(255, 191, 143, .13); border: 1px solid rgba(255, 191, 143, .35); color: #ffd9bd; font-size: 11px; }
+  .physnotice span { flex: 1; }
+  .physnotice button { flex: none; padding: 3px 8px; font-size: 11px; background: var(--peach); color: var(--ink); font-weight: 600; }
   .phystabs { display: flex; gap: 4px; }
   .phystabs button { flex: 1; padding: 4px 6px; font-size: 11px; border-radius: 7px; }
   .phystabs button.on { background: rgba(255, 122, 162, .22); color: var(--pink); }
-  .phystab { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  .phystab { display: flex; flex-direction: column; gap: 7px; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  .physfilter { display: grid; grid-template-columns: 1fr 122px; gap: 5px; }
+  #physSearch { padding: 4px 7px; font-size: 12px; min-width: 0; }
+  .physsec { font: 600 10px/1.2 var(--head); letter-spacing: .05em; text-transform: uppercase; color: var(--dim); margin-top: 3px; }
+  .pdot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .pdot.chest { background: var(--pink); } .pdot.head { background: var(--aqua); } .pdot.pelvis { background: var(--peach); }
+  .pdot.torso { background: #c59cff; } .pdot.arm { background: #9ad8ff; } .pdot.leg { background: #b5e48c; }
   #physColList, #physLinkList { flex: 1 1 80px; min-height: 60px; overflow-y: auto; margin: 0 -8px; padding: 0 4px; }
   #physColEdit, #physLinkEdit { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: 55%; }
   #physEdit { overflow-y: auto; max-height: 56%; }
@@ -379,76 +410,131 @@
     </div>
     <div id="physPanel" class="hidden">
       <div class="top"><b>Physics &amp; Joints</b><span id="physCount"></span><button id="physClose" title="Close (Esc)">✕</button></div>
-      <p>Map unlimited dynamic bones with KawaiiPhysics joint angle limits, body colliders &amp; XPBD cloth/hair bone constraints.</p>
-      <div class="phystabs">
-        <button id="physTabBtnBones" class="on">Bones</button>
-        <button id="physTabBtnCols">Colliders</button>
-        <button id="physTabBtnLinks">XPBD Links</button>
+      <div class="physmode" role="tablist" aria-label="Physics configuration mode">
+        <button id="physModeSimple" type="button" class="on" title="Quick style presets, body region toggles &amp; 4 master macro dials">✦ Simple Mode</button>
+        <button id="physModeAdvanced" type="button" title="Per-bone KawaiiPhysics joint angle limits, body colliders, XPBD cloth links &amp; JSON profiles">⚙ Advanced Mode</button>
       </div>
-      <div id="physTabBones" class="phystab">
-        <div class="row"><button id="physAuto">Auto-detect</button><button id="physAdd">+ Add bone</button><button id="physClear">Clear</button></div>
-        <select id="physRegionFilter" title="Filter mapped bones by body region">
-          <option value="all">Region: All regions</option>
-          <option value="chest">Region: Chest / Breast</option>
-          <option value="head">Region: Head / Hair / Ears</option>
-          <option value="pelvis">Region: Pelvis / Skirt / Tail</option>
-          <option value="torso">Region: Torso / Cape / Collar</option>
-          <option value="arm">Region: Arms / Sleeves</option>
-          <option value="leg">Region: Legs / Long Coat</option>
-        </select>
-        <div id="physList"></div>
-        <div id="physEdit" class="hidden">
-          <div class="row"><b id="physEditName"></b><button id="physRemove">Remove</button></div>
-          <select id="physSourcePick" title="Source model bone"></select>
-          <select id="physGameBone" title="Target GTA VI physics bone"></select>
-          <select id="physPreset" title="Physics preset"></select>
-          <select id="physJointType" title="Joint angle constraint (KawaiiPhysics)"></select>
+      <div id="physSimpleView">
+        <div class="row">
+          <button id="physSimpleAuto" type="button" class="primary" title="Auto-detect dynamic bones, generate body colliders &amp; skirt/cloth cohesion links">Auto-Setup All</button>
+          <button id="physSimpleOff" type="button" title="Clear all dynamic physics bones and constraints">Disable All</button>
+        </div>
+        <div id="physSimpleNotice" class="physnotice hidden">
+          <span>Custom Advanced edits active.</span>
+          <button id="physSimpleReapply" type="button">Apply Simple</button>
+        </div>
+        <div class="physcard">
+          <div class="physcard-head"><span>Physics Feel Preset</span></div>
+          <div id="physPresetCards" class="physpresets"></div>
+        </div>
+        <div class="physcard">
+          <div class="physcard-head"><span>Active Body Regions</span></div>
+          <div id="physRegionToggles" class="physregions"></div>
+        </div>
+        <div class="physcard">
+          <div class="physcard-head"><span>Master Motion Dials</span><button id="physSimpleResetDials" type="button">Reset dials</button></div>
           <div class="physgrid">
-            <span>Stiffness</span><input id="physStiff" type="range" min="2" max="60" step="1" value="12"><span id="physStiffVal">12</span>
-            <span>Damping</span><input id="physDamp" type="range" min="0.05" max="0.95" step="0.01" value="0.35"><span id="physDampVal">0.35</span>
-            <span>Inertia</span><input id="physInertia" type="range" min="0.2" max="2.5" step="0.05" value="1.0"><span id="physInertiaVal">1.00×</span>
-            <span>Gravity</span><input id="physGrav" type="range" min="0" max="2.5" step="0.05" value="0.50"><span id="physGravVal">0.50</span>
-            <span>Wind drag</span><input id="physWindAmt" type="range" min="0" max="2.0" step="0.05" value="0.25"><span id="physWindAmtVal">0.25</span>
-            <span>Max angle</span><input id="physAngle" type="range" min="5" max="85" step="1" value="35"><span id="physAngleVal">35°</span>
-            <span>Inward stop</span><input id="physPitchMin" type="range" min="-85" max="0" step="1" value="-25"><span id="physPitchMinVal">-25°</span>
-            <span>Yaw limit</span><input id="physYawMax" type="range" min="2" max="85" step="1" value="25"><span id="physYawMaxVal">±25°</span>
-            <span>Radius</span><input id="physRadius" type="range" min="0.5" max="12" step="0.5" value="2.5"><span id="physRadiusVal">2.5 cm</span>
-            <span>World damp</span><input id="physWorldDamp" type="range" min="0" max="1" step="0.02" value="0.80"><span id="physWorldDampVal">0.80</span>
-            <span>Stretch</span><input id="physStretch" type="range" min="0" max="0.12" step="0.005" value="0"><span id="physStretchVal">0.0 cm</span>
+            <span>Bounciness</span><input id="physSimpleBounce" type="range" min="20" max="200" step="5" value="90"><span id="physSimpleBounceVal">90%</span>
+            <span>Softness</span><input id="physSimpleSoft" type="range" min="30" max="200" step="5" value="90"><span id="physSimpleSoftVal">90%</span>
+            <span>Gravity</span><input id="physSimpleGrav" type="range" min="0" max="200" step="5" value="100"><span id="physSimpleGravVal">100%</span>
+            <span>Wind / Air</span><input id="physSimpleWind" type="range" min="0" max="200" step="5" value="75"><span id="physSimpleWindVal">75%</span>
+          </div>
+        </div>
+        <div class="physcard">
+          <div class="physcard-head"><span>Anti-Clip &amp; Cloth Protection</span></div>
+          <label class="check"><input id="physSimpleAutoCols" type="checkbox" checked> Anti-Clip Body Shield (Head, Chest, Thighs &amp; Floor)</label>
+          <label class="check"><input id="physSimpleCohesion" type="checkbox" checked> Skirt &amp; Cloth Cohesion (XPBD Ring Links)</label>
+          <label class="check"><input id="physSimpleSafeClip" type="checkbox" checked> Safe Inward Stops (prevent torso/leg clipping)</label>
+        </div>
+        <p id="physSimpleSummary"></p>
+      </div>
+      <div id="physAdvView" class="hidden">
+        <div class="phystabs">
+          <button id="physTabBtnBones" type="button" class="on">Bones</button>
+          <button id="physTabBtnCols" type="button">Colliders</button>
+          <button id="physTabBtnLinks" type="button">XPBD Links</button>
+        </div>
+        <div id="physTabBones" class="phystab">
+          <div class="row">
+            <button id="physAuto" type="button">Auto-detect</button>
+            <button id="physAdd" type="button">+ Add</button>
+            <button id="physClear" type="button">Clear</button>
           </div>
           <div class="row">
-            <button id="physMirror" title="Copy fine-tuning settings to the opposite Left/Right bone">Mirror L↔R</button>
-            <button id="physApplyGroup" title="Apply these settings to every mapped bone in the same region">Apply region</button>
+            <button id="physExportJson" type="button" title="Save physics &amp; KawaiiPhysics joints as a reusable JSON profile">Export JSON</button>
+            <button id="physImportJson" type="button" title="Load a saved physics JSON profile onto this character">Import JSON</button>
+            <input id="physJsonInput" type="file" accept=".json" class="hidden">
+          </div>
+          <div class="physfilter">
+            <input id="physSearch" type="search" placeholder="Filter bone name…" spellcheck="false">
+            <select id="physRegionFilter" title="Filter mapped bones by body region">
+              <option value="all">All regions</option>
+              <option value="chest">Chest / Bust</option>
+              <option value="head">Head / Hair</option>
+              <option value="pelvis">Pelvis / Skirt</option>
+              <option value="torso">Torso / Cape</option>
+              <option value="arm">Arms</option>
+              <option value="leg">Legs / Coat</option>
+            </select>
+          </div>
+          <div id="physList"></div>
+          <div id="physEdit" class="hidden">
+            <div class="row"><b id="physEditName"></b><button id="physRemove" type="button">Remove</button></div>
+            <select id="physSourcePick" title="Source model bone"></select>
+            <select id="physGameBone" title="Target GTA VI physics bone"></select>
+            <select id="physPreset" title="Physics preset"></select>
+            <select id="physJointType" title="Joint angle constraint (KawaiiPhysics)"></select>
+            <div class="physsec">Spring Dynamics</div>
+            <div class="physgrid">
+              <span>Stiffness</span><input id="physStiff" type="range" min="2" max="60" step="1" value="12"><span id="physStiffVal">12</span>
+              <span>Damping</span><input id="physDamp" type="range" min="0.05" max="0.95" step="0.01" value="0.35"><span id="physDampVal">0.35</span>
+              <span>Inertia</span><input id="physInertia" type="range" min="0.2" max="2.5" step="0.05" value="1.0"><span id="physInertiaVal">1.00×</span>
+              <span>Gravity</span><input id="physGrav" type="range" min="0" max="2.5" step="0.05" value="0.50"><span id="physGravVal">0.50</span>
+              <span>Wind drag</span><input id="physWindAmt" type="range" min="0" max="2.0" step="0.05" value="0.25"><span id="physWindAmtVal">0.25</span>
+              <span>Stretch</span><input id="physStretch" type="range" min="0" max="0.12" step="0.005" value="0"><span id="physStretchVal">0.0 cm</span>
+            </div>
+            <div class="physsec">Joint Limits &amp; Collision</div>
+            <div class="physgrid">
+              <span>Max angle</span><input id="physAngle" type="range" min="5" max="85" step="1" value="35"><span id="physAngleVal">35°</span>
+              <span>Inward stop</span><input id="physPitchMin" type="range" min="-85" max="0" step="1" value="-25"><span id="physPitchMinVal">-25°</span>
+              <span>Yaw limit</span><input id="physYawMax" type="range" min="2" max="85" step="1" value="25"><span id="physYawMaxVal">±25°</span>
+              <span>Radius</span><input id="physRadius" type="range" min="0.5" max="12" step="0.5" value="2.5"><span id="physRadiusVal">2.5 cm</span>
+              <span>World damp</span><input id="physWorldDamp" type="range" min="0" max="1" step="0.02" value="0.80"><span id="physWorldDampVal">0.80</span>
+            </div>
+            <div class="row">
+              <button id="physMirror" type="button" title="Copy fine-tuning settings to the opposite Left/Right bone">Mirror L↔R</button>
+              <button id="physApplyGroup" type="button" title="Apply these settings to every mapped bone in the same region">Apply region</button>
+            </div>
           </div>
         </div>
-      </div>
-      <div id="physTabCols" class="phystab hidden">
-        <div class="row"><button id="physAutoCols">Auto Body Colliders</button><button id="physAddCol">+ Add</button><button id="physClearCols">Clear</button></div>
-        <div id="physColList"></div>
-        <div id="physColEdit" class="hidden">
-          <div class="row"><b id="physColName"></b><button id="physColRemove">Remove</button></div>
-          <select id="physColType" title="Collider shape"></select>
-          <select id="physColBone" title="Driving GTA VI skeleton bone"></select>
-          <label class="check" id="physColOuterRow"><input id="physColOuter" type="checkbox"> Outer limit (keep bone inside sphere)</label>
-          <div class="physgrid">
-            <span>Radius</span><input id="physColRadius" type="range" min="1" max="35" step="0.5" value="10"><span id="physColRadiusVal">10.0 cm</span>
-            <span>Length</span><input id="physColLen" type="range" min="0" max="60" step="1" value="18"><span id="physColLenVal">18 cm</span>
-            <span>Offset X</span><input id="physColOffX" type="range" min="-35" max="35" step="0.5" value="0"><span id="physColOffXVal">0.0 cm</span>
-            <span>Offset Y</span><input id="physColOffY" type="range" min="-120" max="40" step="0.5" value="0"><span id="physColOffYVal">0.0 cm</span>
-            <span>Offset Z</span><input id="physColOffZ" type="range" min="-35" max="35" step="0.5" value="0"><span id="physColOffZVal">0.0 cm</span>
+        <div id="physTabCols" class="phystab hidden">
+          <div class="row"><button id="physAutoCols" type="button">Auto Body Colliders</button><button id="physAddCol" type="button">+ Add</button><button id="physClearCols" type="button">Clear</button></div>
+          <div id="physColList"></div>
+          <div id="physColEdit" class="hidden">
+            <div class="row"><b id="physColName"></b><button id="physColRemove" type="button">Remove</button></div>
+            <select id="physColType" title="Collider shape"></select>
+            <select id="physColBone" title="Driving GTA VI skeleton bone"></select>
+            <label class="check" id="physColOuterRow"><input id="physColOuter" type="checkbox"> Outer limit (keep bone inside sphere)</label>
+            <div class="physgrid">
+              <span>Radius</span><input id="physColRadius" type="range" min="1" max="35" step="0.5" value="10"><span id="physColRadiusVal">10.0 cm</span>
+              <span>Length</span><input id="physColLen" type="range" min="0" max="60" step="1" value="18"><span id="physColLenVal">18 cm</span>
+              <span>Offset X</span><input id="physColOffX" type="range" min="-35" max="35" step="0.5" value="0"><span id="physColOffXVal">0.0 cm</span>
+              <span>Offset Y</span><input id="physColOffY" type="range" min="-120" max="40" step="0.5" value="0"><span id="physColOffYVal">0.0 cm</span>
+              <span>Offset Z</span><input id="physColOffZ" type="range" min="-35" max="35" step="0.5" value="0"><span id="physColOffZVal">0.0 cm</span>
+            </div>
           </div>
         </div>
-      </div>
-      <div id="physTabLinks" class="phystab hidden">
-        <div class="row"><button id="physAutoLinks">Auto Skirt/Cloth Ring</button><button id="physAddLink">+ Link</button><button id="physClearLinks">Clear</button></div>
-        <div id="physLinkList"></div>
-        <div id="physLinkEdit" class="hidden">
-          <div class="row"><b id="physLinkName"></b><button id="physLinkRemove">Remove</button></div>
-          <select id="physLinkA" title="First physics bone"></select>
-          <select id="physLinkB" title="Second physics bone"></select>
-          <select id="physLinkComp" title="XPBD stiffness compliance (KawaiiPhysics)"></select>
-          <div class="physgrid">
-            <span>Rest dist</span><input id="physLinkDist" type="range" min="2" max="60" step="0.5" value="12"><span id="physLinkDistVal">12.0 cm</span>
+        <div id="physTabLinks" class="phystab hidden">
+          <div class="row"><button id="physAutoLinks" type="button">Auto Skirt/Cloth Ring</button><button id="physAddLink" type="button">+ Link</button><button id="physClearLinks" type="button">Clear</button></div>
+          <div id="physLinkList"></div>
+          <div id="physLinkEdit" class="hidden">
+            <div class="row"><b id="physLinkName"></b><button id="physLinkRemove" type="button">Remove</button></div>
+            <select id="physLinkA" title="First physics bone"></select>
+            <select id="physLinkB" title="Second physics bone"></select>
+            <select id="physLinkComp" title="XPBD stiffness compliance (KawaiiPhysics)"></select>
+            <div class="physgrid">
+              <span>Rest dist</span><input id="physLinkDist" type="range" min="2" max="60" step="0.5" value="12"><span id="physLinkDistVal">12.0 cm</span>
+            </div>
           </div>
         </div>
       </div>
@@ -456,7 +542,12 @@
         <label class="check"><input id="physShowCols" type="checkbox" checked> Show Colliders</label>
         <label class="check"><input id="physShowLinks" type="checkbox" checked> Show Joint Links</label>
       </div>
-      <div class="row"><button id="physShake" title="Apply an impulse to preview spring physics live">Shake</button><button id="physWind" title="Toggle continuous airflow breeze preview">Wind</button><button id="physDone" class="primary" title="Esc">Done</button></div>
+      <div class="row">
+        <button id="physShake" type="button" title="Apply an impulse to preview spring physics live">Shake</button>
+        <button id="physWind" type="button" title="Toggle continuous airflow breeze preview">Wind</button>
+        <button id="physResetPose" type="button" title="Reset dynamic physics bones back to rest pose">Reset</button>
+        <button id="physDone" type="button" class="primary" title="Esc">Done</button>
+      </div>
     </div>
     <div id="facePanel" class="hidden">
       <div class="top"><b>Face &amp; Blendshapes</b><span id="faceCount"></span><button id="faceClose" title="Close (Esc)">✕</button></div>

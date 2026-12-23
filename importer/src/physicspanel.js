@@ -1,10 +1,12 @@
-// The Physics & Joints panel: unlimited dynamic bone mapping (hair, breasts, skirt, coat,
-// ears, tail, accessories), KawaiiPhysics joint angle constraints (Ball/Cone, Elliptical, Hinge,
-// Planar), anatomical Body Colliders (Sphere/Capsule/Box/Planar), XPBD Bone-to-Bone Cloth/Hair
-// Links, live 3D wireframe overlay, L<->R mirroring, and Shake/Wind preview.
+// The Physics & Joints panel with dual Simple & Advanced Physics Configuration Modes:
+// - Simple Mode: 1-click Auto-Setup, 5 archetype presets, 4 body region toggles, 4 drift-free master
+//   macro dials (Bounciness, Softness, Gravity, Wind), and Auto Anti-Clip Shield / XPBD Cohesion switches.
+// - Advanced Mode: Full KawaiiPhysics per-bone joint angle limits, live search + region filter,
+//   anatomical Body Colliders, XPBD Bone-to-Bone Links, L<->R mirroring, and JSON profile Export/Import.
 import {
   RUNTIME_ACTIVE_SLOT_BUDGET,
   PHYSICS_PRESETS,
+  SIMPLE_PHYSICS_PRESETS,
   JOINT_TYPES,
   COLLIDER_TYPES,
   XPBD_COMPLIANCE,
@@ -17,17 +19,35 @@ import {
   linkPhysicsChains,
   makePhysicsEntry,
   mirrorPhysicsEntry,
+  defaultSimplePhysicsConfig,
+  sanitizeSimplePhysicsConfig,
+  classifySimpleRegion,
+  applySimplePhysicsConfig,
+  exportPhysicsProfileJson,
+  importPhysicsProfileJson,
 } from "./physics.js";
 
 const $ = (id) => document.getElementById(id);
-const WIDTH = 344;
+const WIDTH = 372;
+
+const SIMPLE_REGION_META = [
+  { id: "head", label: "Hair & Head" },
+  { id: "chest", label: "Chest / Bust" },
+  { id: "cloth", label: "Skirt & Cloth" },
+  { id: "accessory", label: "Accessories" },
+];
 
 // ctx: {
 //   viewer, source(), target(), fitted(), map(),
-//   entries(), setEntries(list),
-//   colliders(), setColliders(list),
-//   constraints(), setConstraints(list),
-//   shake(), setWind?(on), status(text, isError), before(), closed()
+//   mode(), setMode(m),
+//   simpleConfig(), setSimpleConfig(cfg),
+//   baseEntries(), setBaseEntries(list),
+//   advancedEdited(), setAdvancedEdited(on),
+//   entries(), setEntries(list, { fromSimple? }),
+//   colliders(), setColliders(list, { fromSimple? }),
+//   constraints(), setConstraints(list, { fromSimple? }),
+//   applyAll({ entries, colliders, constraints, simple, mode, advancedEdited }),
+//   shake(), setWind?(on), resetPose?(), status(text, isError, isOk), before(), closed()
 // }
 export function physicsPanel(ctx) {
   const { viewer } = ctx;
@@ -37,6 +57,7 @@ export function physicsPanel(ctx) {
   let chosenCol = -1;
   let chosenLink = -1;
   let filterRegion = "all";
+  let searchQuery = "";
   let windOn = false;
   let showCols = true;
   let showLinks = true;
@@ -48,6 +69,47 @@ export function physicsPanel(ctx) {
     return el;
   }
 
+  function currentMode() {
+    return ctx.mode?.() === "advanced" ? "advanced" : "simple";
+  }
+
+  function currentSimple() {
+    return sanitizeSimplePhysicsConfig(ctx.simpleConfig?.());
+  }
+
+  function ensureBasePool() {
+    const base = ctx.baseEntries?.() || [];
+    if (base.length) return base;
+    const active = ctx.entries?.() || [];
+    if (active.length) {
+      ctx.setBaseEntries?.(active);
+      return active;
+    }
+    const src = ctx.source();
+    if (!src?.bones?.length) return [];
+    const found = autoPhysics(src, ctx.map(), ctx.target());
+    ctx.setBaseEntries?.(found);
+    return found;
+  }
+
+  function applySimple(nextSimple, announce = null) {
+    const src = ctx.source();
+    const target = ctx.target();
+    if (!src?.bones?.length) return;
+    const pool = ensureBasePool();
+    const res = applySimplePhysicsConfig(pool, nextSimple, src, target, ctx.fitted?.());
+    ctx.applyAll({
+      mode: "simple",
+      simple: res.simple,
+      entries: res.entries,
+      colliders: res.colliders,
+      constraints: res.boneConstraints,
+      advancedEdited: false,
+    });
+    render();
+    if (announce) ctx.status(announce, false, true);
+  }
+
   function syncOverlay() {
     if (!panel.shown) {
       viewer.setPhysicsOverlay?.(null, [], [], { showColliders: false, showLinks: false });
@@ -55,12 +117,112 @@ export function physicsPanel(ctx) {
     }
     const cols = ctx.colliders?.() || [];
     const links = ctx.constraints?.() || [];
-    const selId = tab === "cols" && chosenCol >= 0 && cols[chosenCol] ? cols[chosenCol].id : "";
+    const selId = currentMode() === "advanced" && tab === "cols" && chosenCol >= 0 && cols[chosenCol] ? cols[chosenCol].id : "";
     viewer.setPhysicsOverlay?.(ctx.fitted?.(), cols, links, {
       showColliders: showCols,
       showLinks,
       selectedColliderId: selId,
     });
+  }
+
+  function renderSimple(src, entries, cols, links) {
+    const simple = currentSimple();
+    const pool = (ctx.baseEntries?.() || []).length ? ctx.baseEntries() : entries;
+    const hasSrc = !!src?.bones?.length;
+
+    $("physSimpleAuto").disabled = !hasSrc;
+    $("physSimpleOff").disabled = !entries.length && !cols.length && !links.length;
+
+    const advEdited = !!ctx.advancedEdited?.();
+    $("physSimpleNotice").classList.toggle("hidden", !advEdited);
+
+    // 1. Style Preset Cards
+    const presetGrid = $("physPresetCards");
+    presetGrid.replaceChildren(...Object.values(SIMPLE_PHYSICS_PRESETS).map((p) => {
+      const btn = make("button", `physpreset${simple.preset === p.id ? " on" : ""}`);
+      btn.type = "button";
+      btn.append(make("b", "", p.label), make("small", "", p.summary));
+      btn.disabled = !hasSrc;
+      btn.onclick = () => {
+        const next = {
+          ...simple,
+          preset: p.id,
+          bounciness: p.bounciness,
+          softness: p.softness,
+          gravity: p.gravity,
+          wind: p.wind,
+          autoColliders: p.autoColliders,
+          clothCohesion: p.clothCohesion,
+          antiClipSafety: p.antiClipSafety,
+        };
+        applySimple(next, `Applied "${p.label}" physics preset (${entries.length || pool.length} bone pool).`);
+      };
+      return btn;
+    }));
+
+    // 2. Body Region Toggle Chips with live counts from the character's detected bone pool
+    const counts = { head: 0, chest: 0, cloth: 0, accessory: 0 };
+    for (const e of pool) counts[classifySimpleRegion(e)]++;
+    const regGrid = $("physRegionToggles");
+    regGrid.replaceChildren(...SIMPLE_REGION_META.map((r) => {
+      const on = !!simple.regions[r.id];
+      const count = counts[r.id] || 0;
+      const chip = make("button", `physreg${on && count > 0 ? " on" : ""}`);
+      chip.type = "button";
+      chip.disabled = !hasSrc;
+      chip.title = count ? `Toggle ${r.label} dynamic bones (${count} detected)` : `No ${r.label} bones detected on this model`;
+      chip.append(make("span", "dot"), make("span", "", r.label), make("span", "cnt", `${count}`));
+      chip.onclick = () => {
+        const next = {
+          ...simple,
+          regions: { ...simple.regions, [r.id]: !on },
+        };
+        applySimple(next, `${!on ? "Enabled" : "Disabled"} ${r.label} physics.`);
+      };
+      return chip;
+    }));
+
+    // 3. Master Macro Dials (4 intuitive percentage sliders, drift-free)
+    const bindMacro = (id, key) => {
+      const inp = $(id), val = $(id + "Val");
+      if (!inp || !val) return;
+      const pct = Math.round((Number(simple[key]) || 0) * 100);
+      inp.disabled = !hasSrc;
+      inp.value = String(pct);
+      val.textContent = `${pct}%`;
+      inp.oninput = () => {
+        const p = Number(inp.value);
+        val.textContent = `${p}%`;
+        applySimple({ ...currentSimple(), [key]: +(p / 100).toFixed(2) });
+      };
+    };
+    bindMacro("physSimpleBounce", "bounciness");
+    bindMacro("physSimpleSoft", "softness");
+    bindMacro("physSimpleGrav", "gravity");
+    bindMacro("physSimpleWind", "wind");
+
+    // 4. Smart Protection & Cohesion Switches
+    const bindCheck = (id, key, label) => {
+      const el = $(id);
+      if (!el) return;
+      el.disabled = !hasSrc;
+      el.checked = !!simple[key];
+      el.onchange = () => {
+        const on = el.checked;
+        if (key === "autoColliders" && on) showCols = true;
+        if (key === "clothCohesion" && on) showLinks = true;
+        applySimple({ ...currentSimple(), [key]: on }, `${label} ${on ? "enabled" : "disabled"}.`);
+      };
+    };
+    bindCheck("physSimpleAutoCols", "autoColliders", "Anti-Clip Body Shield");
+    bindCheck("physSimpleCohesion", "clothCohesion", "Skirt & Cloth XPBD Cohesion");
+    bindCheck("physSimpleSafeClip", "antiClipSafety", "Safe Inward Clip Stops");
+
+    $("physSimpleSummary").textContent = !hasSrc
+      ? "Load a rigged model to configure Simple Physics."
+      : entries.length
+        ? `Active: ${entries.length} bone${entries.length === 1 ? "" : "s"}, ${cols.length} body collider${cols.length === 1 ? "" : "s"}, ${links.length} XPBD cloth link${links.length === 1 ? "" : "s"}. Switch to Advanced Mode for per-bone fine-tuning.`
+        : "No dynamic bones active. Press Auto-Setup All or switch to Advanced Mode to map bones manually.";
   }
 
   function renderTabs(entries, cols, links) {
@@ -80,6 +242,8 @@ export function physicsPanel(ctx) {
     $("physAuto").disabled = !src?.bones?.length;
     $("physClear").disabled = !entries.length;
     $("physAdd").disabled = !src?.bones?.length || entries.length >= slots.length;
+    $("physExportJson").disabled = !entries.length;
+    $("physImportJson").disabled = !src?.bones?.length;
 
     const listEl = $("physList");
     if (!entries.length) {
@@ -91,21 +255,27 @@ export function physicsPanel(ctx) {
     }
     if (chosen >= entries.length) chosen = entries.length - 1;
 
+    const q = searchQuery.trim().toLowerCase();
     const visibleIndices = entries
       .map((e, idx) => ({ e, idx }))
-      .filter(({ e }) => filterRegion === "all" || (e.region || "torso") === filterRegion);
+      .filter(({ e }) => {
+        if (filterRegion !== "all" && (e.region || "torso") !== filterRegion) return false;
+        if (!q) return true;
+        return (e.sourceName || "").toLowerCase().includes(q) || (e.gameBone || "").toLowerCase().includes(q);
+      });
 
     if (!visibleIndices.length) {
-      listEl.replaceChildren(make("div", "say", `No mapped bones in "${filterRegion}". Switch filter to All.`));
+      listEl.replaceChildren(make("div", "say", "No mapped bones match this search/region filter."));
     } else {
       listEl.replaceChildren(...visibleIndices.map(({ e, idx }) => {
         const row = make("button", `part${idx === chosen ? " sel" : ""}`);
+        const dot = make("span", `pdot ${e.region || "torso"}`);
         const txt = make("span", "text");
         const preset = PHYSICS_PRESETS[e.preset]?.label?.split(" (")[0] || e.preset;
         const jTag = JOINT_TYPES[e.jointType]?.id && e.jointType !== "ball" ? ` · ${e.jointType}` : "";
         const depthTag = e.chainDepth > 0 ? ` · L${e.chainDepth}` : "";
         txt.append(make("b", "", e.sourceName), make("small", "", `${e.gameBone} · ${preset}${jTag}${depthTag}`));
-        row.append(txt);
+        row.append(dot, txt);
         row.onclick = () => {
           chosen = chosen === idx ? -1 : idx;
           render();
@@ -439,22 +609,34 @@ export function physicsPanel(ctx) {
     const entries = ctx.entries();
     const cols = ctx.colliders?.() || [];
     const links = ctx.constraints?.() || [];
+    const mode = currentMode();
+
     const countText = entries.length > RUNTIME_ACTIVE_SLOT_BUDGET
       ? `${entries.length} bones · ${cols.length} col · ${RUNTIME_ACTIVE_SLOT_BUDGET} LOD`
       : `${entries.length} bones · ${cols.length} col · ${links.length} XPBD`;
     $("physCount").textContent = countText;
+    $("physModeSimple").classList.toggle("on", mode === "simple");
+    $("physModeAdvanced").classList.toggle("on", mode === "advanced");
+    $("physSimpleView").classList.toggle("hidden", mode !== "simple");
+    $("physAdvView").classList.toggle("hidden", mode !== "advanced");
+
     $("physShake").disabled = !entries.length;
     if ($("physWind")) {
       $("physWind").disabled = !entries.length;
       $("physWind").classList.toggle("on", windOn);
     }
+    if ($("physResetPose")) $("physResetPose").disabled = !entries.length;
     $("physShowCols").checked = showCols;
     $("physShowLinks").checked = showLinks;
 
-    renderTabs(entries, cols, links);
-    if (tab === "bones") renderBones(src, target, entries);
-    else if (tab === "cols") renderColliders(cols);
-    else renderLinks(entries, links);
+    if (mode === "simple") {
+      renderSimple(src, entries, cols, links);
+    } else {
+      renderTabs(entries, cols, links);
+      if (tab === "bones") renderBones(src, target, entries);
+      else if (tab === "cols") renderColliders(cols);
+      else renderLinks(entries, links);
+    }
     syncOverlay();
   }
 
@@ -467,7 +649,11 @@ export function physicsPanel(ctx) {
     viewer.setSide(WIDTH);
     viewer.frame();
     render();
-    ctx.status("KawaiiPhysics Joints & Constraints ready: tune bone joints, generate Body Colliders & XPBD Cloth Links, and test with Shake/Wind.");
+    ctx.status(
+      currentMode() === "simple"
+        ? "Simple Physics Mode: pick a style preset, toggle body regions, and adjust macro dials (switch to Advanced for per-bone KawaiiPhysics)."
+        : "Advanced Physics Mode: tune per-bone KawaiiPhysics joints, body colliders, XPBD cloth links & JSON profiles.",
+    );
   };
 
   panel.close = () => {
@@ -490,11 +676,57 @@ export function physicsPanel(ctx) {
     chosenCol = -1;
     chosenLink = -1;
     filterRegion = "all";
+    searchQuery = "";
+    if ($("physSearch")) $("physSearch").value = "";
     windOn = false;
     ctx.setWind?.(false);
     if (panel.shown) panel.close();
   };
 
+  // Mode Switcher
+  $("physModeSimple").onclick = () => {
+    if (currentMode() === "simple") return;
+    ctx.setMode?.("simple");
+    render();
+    ctx.status("Switched to Simple Physics Mode (existing per-bone tuning preserved until you change a preset or dial).");
+  };
+  $("physModeAdvanced").onclick = () => {
+    if (currentMode() === "advanced") return;
+    ctx.setMode?.("advanced");
+    render();
+    ctx.status("Switched to Advanced Physics Mode (full KawaiiPhysics per-bone joints, colliders & XPBD links).");
+  };
+
+  // Simple Mode actions
+  $("physSimpleAuto").onclick = () => {
+    const src = ctx.source();
+    if (!src) return;
+    const found = autoPhysics(src, ctx.map(), ctx.target());
+    ctx.setBaseEntries?.(found);
+    if (!found.length) {
+      ctx.applyAll({ mode: "simple", simple: currentSimple(), entries: [], colliders: [], constraints: [], advancedEdited: false });
+      render();
+      return ctx.status("No hair, chest, or cloth bones detected automatically. Switch to Advanced Mode to map bones manually.");
+    }
+    const cfg = { ...currentSimple(), regions: { head: true, chest: true, cloth: true, accessory: true }, autoColliders: true, clothCohesion: true };
+    showCols = true;
+    showLinks = true;
+    applySimple(cfg, `Auto-setup ready: ${found.length} dynamic bone${found.length === 1 ? "" : "s"} with body collision shield & cloth cohesion.`);
+  };
+  $("physSimpleOff").onclick = () => {
+    ctx.applyAll({ mode: "simple", simple: currentSimple(), entries: [], colliders: [], constraints: [], advancedEdited: false });
+    render();
+    ctx.status("Disabled dynamic physics for this character.");
+  };
+  $("physSimpleResetDials").onclick = () => {
+    const def = defaultSimplePhysicsConfig(currentSimple().preset);
+    applySimple({ ...currentSimple(), bounciness: def.bounciness, softness: def.softness, gravity: def.gravity, wind: def.wind }, "Reset macro dials to preset defaults.");
+  };
+  $("physSimpleReapply").onclick = () => {
+    applySimple(currentSimple(), "Re-applied Simple Physics preset across active regions.");
+  };
+
+  // Advanced Mode tabs & search
   $("physTabBtnBones").onclick = () => { tab = "bones"; render(); };
   $("physTabBtnCols").onclick = () => { tab = "cols"; render(); };
   $("physTabBtnLinks").onclick = () => { tab = "links"; render(); };
@@ -506,11 +738,16 @@ export function physicsPanel(ctx) {
     filterRegion = e.target.value || "all";
     render();
   });
+  $("physSearch")?.addEventListener("input", (e) => {
+    searchQuery = e.target.value || "";
+    render();
+  });
 
   $("physAuto").onclick = () => {
     const src = ctx.source();
     if (!src) return;
     const found = autoPhysics(src, ctx.map(), ctx.target());
+    ctx.setBaseEntries?.(found);
     chosen = found.length ? 0 : -1;
     ctx.setEntries(found);
     render();
@@ -541,6 +778,47 @@ export function physicsPanel(ctx) {
     chosen = next.length - 1;
     ctx.setEntries(next);
     render();
+  };
+
+  // Advanced JSON profile Export / Import
+  $("physExportJson").onclick = () => {
+    const json = exportPhysicsProfileJson({
+      mode: currentMode(),
+      simple: currentSimple(),
+      entries: ctx.entries(),
+      colliders: ctx.colliders?.() || [],
+      boneConstraints: ctx.constraints?.() || [],
+    });
+    const stem = (ctx.source()?.name || "character").replace(/[^A-Za-z0-9]+/g, "_").toLowerCase();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+    a.download = `${stem}_physics.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    ctx.status(`Exported ${stem}_physics.json (${ctx.entries().length} bones, ${(ctx.colliders?.() || []).length} colliders).`, false, true);
+  };
+  $("physImportJson").onclick = () => $("physJsonInput").click();
+  $("physJsonInput").onchange = async () => {
+    const file = $("physJsonInput").files[0];
+    $("physJsonInput").value = "";
+    if (!file || !ctx.source()) return;
+    try {
+      const imported = importPhysicsProfileJson(await file.text(), ctx.source(), ctx.target());
+      ctx.setBaseEntries?.(imported.entries);
+      ctx.applyAll({
+        mode: imported.mode,
+        simple: imported.simple,
+        entries: imported.entries,
+        colliders: imported.colliders,
+        constraints: imported.boneConstraints,
+        advancedEdited: imported.mode === "advanced",
+      });
+      chosen = imported.entries.length ? 0 : -1;
+      render();
+      ctx.status(`Imported ${imported.entries.length} bone(s), ${imported.colliders.length} collider(s), ${imported.boneConstraints.length} XPBD link(s) from ${file.name}.`, false, true);
+    } catch (e) {
+      ctx.status(`Could not import physics JSON: ${e.message}`, true);
+    }
   };
 
   $("physSourcePick").onchange = () => {
@@ -623,6 +901,10 @@ export function physicsPanel(ctx) {
     ctx.setWind?.(windOn);
     render();
     ctx.status(windOn ? "Ambient wind preview enabled." : "Ambient wind preview stopped.");
+  });
+  $("physResetPose")?.addEventListener("click", () => {
+    ctx.resetPose?.();
+    ctx.status("Reset dynamic physics preview to rest pose.");
   });
   $("physClose").onclick = $("physDone").onclick = () => panel.close();
   return panel;

@@ -46,7 +46,7 @@ void verifyCelShadingCoreInstalled(const std::wstring& mods) {
         f != INVALID_HANDLE_VALUE) {
         static const char kMsg[] =
             "REQUIRED: VicePeds requires ViceCel.asi (Cel Shading Core mod) in mods\\ before launching GTA VI.\r\n"
-            "Install ViceCel.asi and ViceCel\\cel_core.hlsl from ViceCel-Core / VicePeds-Mod into your VODKA mods folder.\r\n";
+            "Install ViceCel.asi, ViceCel\\cel_core.hlsl, ViceMaterials.dll, and ViceMaterials.asi from VicePeds-Mod into your VODKA mods folder.\r\n";
         DWORD written = 0;
         WriteFile(f, kMsg, static_cast<DWORD>(sizeof(kMsg) - 1), &written, nullptr);
         CloseHandle(f);

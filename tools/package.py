@@ -22,8 +22,13 @@ README = """VicePeds {v}: the mod (with required ViceCel Core mod)
 Characters (.character files) go into mods\\Custom Characters. The VicePeds Importer makes them.
 """.replace("{v}", VERSION)
 MOD = {"mods/VicePeds.asi": "build/Release/VicePeds.asi",
+       "mods/VicePeds.manifest.ini": "plugin/VicePeds.manifest.ini",
        "mods/ViceCel.asi": "build/Release/ViceCel.asi",
+       "mods/ViceCel.manifest.ini": "celshading/ViceCel.manifest.ini",
        "mods/ViceCel/cel_core.hlsl": "celshading/shaders/cel_core.hlsl",
+       "mods/ViceMaterials.dll": "build/Release/ViceMaterials.dll",
+       "mods/ViceMaterials.asi": "build/Release/ViceMaterials.asi",
+       "mods/ViceMaterials.manifest.ini": "materials/ViceMaterials.manifest.ini",
        "mods/CustomCharacters.dll": "build/Release/CustomCharacters.dll",
        "mods/vicerpf_mods.dll": "build/modloader/Release/vicerpf_mods.dll",
        "mods/Custom Characters/loader/CustomCharacters.exe": "tools/characters/loader/target/release/CustomCharacters.exe",
@@ -31,8 +36,16 @@ MOD = {"mods/VicePeds.asi": "build/Release/VicePeds.asi",
        "licenses/rust-crates.txt": "licenses/rust-crates.txt"}
 CEL_CORE = {
     "mods/ViceCel.asi": "build/Release/ViceCel.asi",
+    "mods/ViceCel.manifest.ini": "celshading/ViceCel.manifest.ini",
     "mods/ViceCel/cel_core.hlsl": "celshading/shaders/cel_core.hlsl",
     "README.md": "celshading/README.md",
+    "LICENSE.txt": "LICENSE",
+}
+MATERIALS_LOADER = {
+    "mods/ViceMaterials.dll": "build/Release/ViceMaterials.dll",
+    "mods/ViceMaterials.asi": "build/Release/ViceMaterials.asi",
+    "mods/ViceMaterials.manifest.ini": "materials/ViceMaterials.manifest.ini",
+    "README.md": "materials/README.md",
     "LICENSE.txt": "LICENSE",
 }
 
@@ -52,6 +65,7 @@ def pack(name, files, extra=()):
 
 pack(f"VicePeds-Mod-{VERSION}.zip", [(k, os.path.join(ROOT, *v.split("/"))) for k, v in MOD.items()], [("READ ME FIRST.txt", README)])
 pack(f"ViceCel-Core-{VERSION}.zip", [(k, os.path.join(ROOT, *v.split("/"))) for k, v in CEL_CORE.items()])
+pack(f"ViceMaterials-Loader-{VERSION}.zip", [(k, os.path.join(ROOT, *v.split("/"))) for k, v in MATERIALS_LOADER.items()])
 folder = os.path.join(ROOT, "VicePeds Importer")
 every = sorted(os.path.join(d, f) for d, _, fs in os.walk(folder) for f in fs)
 pack(f"VicePeds-Importer-{VERSION}.zip", [(os.path.relpath(p, ROOT).replace(os.sep, "/"), p) for p in every])
