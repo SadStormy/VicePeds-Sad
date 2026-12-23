@@ -22,6 +22,16 @@ std::wstring commandLine() {
     return std::wstring(s.Buffer, s.Length / sizeof(wchar_t));
 }
 
+DWORD WINAPI warnCelMissingThread(LPVOID) {
+    MessageBoxW(
+        nullptr,
+        L"VicePeds requires the Cel Shading Core mod (ViceCel.asi) before launching GTA VI.\n\n"
+        L"Copy ViceCel.asi (and ViceCel\\cel_core.hlsl) into your VODKA\\mods folder, then launch the game again.",
+        L"VicePeds — Cel Shading Core Mod Required",
+        MB_OK | MB_ICONWARNING | MB_TOPMOST);
+    return 0;
+}
+
 // Pre-launch dependency gate: VicePeds requires ViceCel.asi (Cel Shading Core mod) before launching GTA VI.
 void verifyCelShadingCoreInstalled(const std::wstring& mods) {
     const std::wstring celPath = mods + L"\\ViceCel.asi";
@@ -43,12 +53,10 @@ void verifyCelShadingCoreInstalled(const std::wstring& mods) {
     }
     wchar_t headless[8]{};
     if (GetEnvironmentVariableW(L"VICEPEDS_HEADLESS", headless, 8) == 0) {
-        MessageBoxW(
-            nullptr,
-            L"VicePeds requires the Cel Shading Core mod (ViceCel.asi) before launching GTA VI.\n\n"
-            L"Copy ViceCel.asi (and ViceCel\\cel_core.hlsl) into your VODKA\\mods folder, then launch the game again.",
-            L"VicePeds — Cel Shading Core Mod Required",
-            MB_OK | MB_ICONWARNING | MB_TOPMOST);
+        // Show warning outside DllMain's OS loader lock to avoid deadlocking VODKA startup.
+        if (HANDLE th = CreateThread(nullptr, 0, &warnCelMissingThread, nullptr, 0, nullptr)) {
+            CloseHandle(th);
+        }
     }
 }
 

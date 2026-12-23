@@ -267,14 +267,21 @@ void loadSettings() {
     jiggle::setStiffnessLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"jiggle_stiff", 1, g_iniPath.c_str())));
     jiggle::setDampingLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"jiggle_damp", 1, g_iniPath.c_str())));
     jiggle::setWindLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"jiggle_wind", 1, g_iniPath.c_str())));
+    jiggle::setJointsMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"jiggle_joints", 2, g_iniPath.c_str())));
     facial::setMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"facial", 2, g_iniPath.c_str())));
     ik::setMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"ik_mode", 1, g_iniPath.c_str())));
     firstperson::setMode(static_cast<int>(GetPrivateProfileIntW(L"menu", L"fp_mode", 1, g_iniPath.c_str())));
     firstperson::setNearClipLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"fp_clip", 0, g_iniPath.c_str())));
-    cel_bridge::setPreset(static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_preset", 1, g_iniPath.c_str())));
-    cel_bridge::setSssLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_sss", 2, g_iniPath.c_str())));
-    cel_bridge::setOutlineLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_outline", 2, g_iniPath.c_str())));
-    cel_bridge::setEmissiveLevel(static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_emissive", 2, g_iniPath.c_str())));
+    {
+        const int p = static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_preset", -1, g_iniPath.c_str()));
+        const int s = static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_sss", -1, g_iniPath.c_str()));
+        const int o = static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_outline", -1, g_iniPath.c_str()));
+        const int e = static_cast<int>(GetPrivateProfileIntW(L"menu", L"cel_emissive", -1, g_iniPath.c_str()));
+        if (p >= 0) cel_bridge::setPreset(p);
+        if (s >= 0) cel_bridge::setSssLevel(s);
+        if (o >= 0) cel_bridge::setOutlineLevel(o);
+        if (e >= 0) cel_bridge::setEmissiveLevel(e);
+    }
     preview::setHidePlayer(g_hideMe);
 }
 
@@ -885,6 +892,13 @@ void buildSettings(Page& p) {
                        },
                        -1, "Ambient breeze and sprinting airflow drag on hair and cloth",
                        jiggle::windLabel(jiggle::windLevel())});
+    p.items.push_back({"Jiggle joints & colliders", [] {
+                           const int next = (jiggle::jointsMode() + 1) % 3;
+                           jiggle::setJointsMode(next);
+                           saveValue(L"menu", L"jiggle_joints", std::to_wstring(next));
+                       },
+                       -1, "KawaiiPhysics joint angle limits, body colliders & XPBD cloth bone links",
+                       jiggle::jointsModeLabel(jiggle::jointsMode())});
     {
         static const char* kFaceModes[] = {"Off", "Player", "Player & NPCs"};
         p.items.push_back({"Facial animation", [] {
@@ -929,7 +943,7 @@ void buildSettings(Page& p) {
                            cel_bridge::setPreset(next);
                            saveValue(L"menu", L"cel_preset", std::to_wstring(next));
                        },
-                       -1, "Powered by required ViceCel.asi Core mod (F4 cycles anytime)",
+                       -1, "ViceCel (" + cel_bridge::statusSummary() + ") — Ctrl+F11 cycles",
                        cel_bridge::connected() ? cel_bridge::presetLabel(cel_bridge::preset()) : "MISSING ViceCel.asi"});
     p.items.push_back({"Skin subsurface scattering", [] {
                            if (!cel_bridge::connected()) return notifyf("REQUIRED: Install ViceCel.asi in mods\\ before launching GTA VI");
@@ -955,6 +969,15 @@ void buildSettings(Page& p) {
                        },
                        -1, "Custom material emissive intensity & HDR bloom",
                        cel_bridge::connected() ? cel_bridge::emissiveLabel(cel_bridge::emissiveLevel()) : "Needs ViceCel.asi"});
+    p.items.push_back({"Reload materials & shaders", [] {
+                           const int n = cel_bridge::reloadProfiles();
+                           jiggle::reload();
+                           facial::reload();
+                           firstperson::reload();
+                           notifyf("Reloaded %d material profile(s), physics, facial & ViceCel D3D12 shader", n);
+                       },
+                       -1, "Hot-reloads materials.json, toon_ramp.png, cel_core.hlsl, physics & facial",
+                       "Reload"});
     p.items.push_back(heading("For testing the mod"));
     p.items.push_back({"Clearance diagnostic", [] {
                            if (!g_adjustCamera) return notifyf("Enable camera adjustment first");
@@ -1870,7 +1893,7 @@ void scriptMain() {
                     return vh_ext::setBoneTransform(p, t, tx, ty, tz, sx, sy, sz);
                 },
                 [](Ped p, int t) { vh_ext::clearBoneTransform(p, t); });
-            cel_bridge::tick(me, spawned, inFp);
+            cel_bridge::tick(me, spawned, inFp, preview::currentPed());
         }
         preview::want(show, follow::heightOf(show));
         // Left / Right turn the preview while held (unless a menu key was moved onto them).

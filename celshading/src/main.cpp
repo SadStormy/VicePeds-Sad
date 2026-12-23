@@ -1,6 +1,6 @@
 // ViceCel.asi — Standalone Core Cel Shading (Toon / Anime), Skin Subsurface Scattering (SSS),
-// Emissive Bloom, and Alpha-Edge Core Mod for GTA VI (Xbox Series S|X 1.0.2.1 via VODKA + ViceHook D3D12).
-// Required by VicePeds.asi before game launch; exports ViceCel_GetApi() C-ABI.
+// Emissive Bloom, Alpha-Edge, and DirectX 12 Materials & Shading Loader for GTA VI (ViceHook D3D12).
+// Required by VicePeds.asi before game launch; exports ViceCel_GetApi() C-ABI v2.
 #include <windows.h>
 
 #include <atomic>
@@ -15,17 +15,21 @@
 #include "../include/vicecel_api.h"
 #include "cel_params.h"
 #include "d3d12_pass.h"
+#include "material_loader.h"
 
 namespace {
 
-constexpr const char* kModVersion = "1.0.0";
+constexpr const char* kModVersion = "2.0.0";
 
 using PresentRegFn = int (*)(VhPresentFn, void*);
 using PresentUnregFn = BOOL (*)(int);
 using UnloadRegFn = void (*)(HMODULE, void (*)());
 
+std::wstring g_modsDir;
 std::wstring g_iniPath;
 std::wstring g_shaderDir;
+vicecel::HotkeyConfig g_hotkey{};
+vicecel::MaterialLoader* g_loader = nullptr;
 vicecel::D3D12Pass* g_pass = nullptr;
 std::atomic<int> g_presentId{0};
 std::atomic<bool> g_cycleRequested{false};
@@ -34,7 +38,7 @@ void saveIni(const ViceCelConfig& cfg) {
     if (g_iniPath.empty()) return;
     std::ofstream f(g_iniPath, std::ios::binary);
     if (!f) return;
-    const std::string text = vicecel::serializeIni(cfg);
+    const std::string text = vicecel::serializeIni(cfg, &g_hotkey);
     f.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
@@ -49,26 +53,31 @@ void loadIni() {
     }
     std::ostringstream ss;
     ss << f.rdbuf();
-    g_pass->setConfig(vicecel::parseIni(ss.str()));
+    g_pass->setConfig(vicecel::parseIni(ss.str(), &g_hotkey));
 }
 
 void onPresentCallback(const VhPresent* info, void*) {
     if (g_pass) g_pass->onPresent(info);
 }
 
-void registerPresentHook() {
+void registerPresentHook(bool quietOnFail) {
     if (g_presentId.load(std::memory_order_acquire) > 0) return;
     const HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
     if (!vh) return;
     const auto reg = reinterpret_cast<PresentRegFn>(GetProcAddress(vh, "presentRegister"));
     if (!reg) {
-        logLine("ViceCel: ViceHook.dll lacks presentRegister (update ViceHook >= 0.14.0 for D3D12 cel shading)");
+        if (!quietOnFail) {
+            logLine("ViceCel: ViceHook.dll lacks presentRegister (update ViceHook >= 0.14.0 for D3D12 cel shading)");
+        }
         return;
     }
     const int id = reg(&onPresentCallback, nullptr);
     g_presentId.store(id, std::memory_order_release);
-    if (id > 0) logLine("ViceCel: registered D3D12 frame pass with ViceHook (Core API v1 ready)");
-    else logLine("ViceCel: presentRegister returned 0 (swapchain hook unavailable)");
+    if (id > 0) {
+        logLine("ViceCel: registered D3D12 Materials & Shading pass with ViceHook (Core API v2 ready)");
+    } else if (!quietOnFail) {
+        logLine("ViceCel: presentRegister not ready yet; will retry automatically");
+    }
 }
 
 void unregisterPresentHook() {
@@ -87,14 +96,34 @@ void onUnload() {
     unregisterPresentHook();
 }
 
-// Optional standalone hotkey: F4 cycles Cel Shading presets (Off -> Custom Peds -> Anime Soft -> Anime Crisp -> Manga Ink -> Full World).
+// Standalone hotkey (defaults to Ctrl+F11, configurable via ViceCel.ini hotkey_vk / hotkey_ctrl)
+// so it never collides with ViceMenu's F4 key.
 void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL, BOOL isUp) {
-    if (key == VK_F4 && !isUp) g_cycleRequested.store(true, std::memory_order_release);
+    if (isUp || g_hotkey.vk == 0 || key != g_hotkey.vk) return;
+    if (g_hotkey.requireCtrl && (GetAsyncKeyState(VK_CONTROL) & 0x8000) == 0) return;
+    g_cycleRequested.store(true, std::memory_order_release);
 }
 
 void scriptMain() {
-    registerPresentHook();
+    if (g_loader) g_loader->reload();
+    registerPresentHook(false);
+    ULONGLONG lastHookTry = GetTickCount64();
+    ULONGLONG lastHotCheck = GetTickCount64();
+
     for (;;) {
+        const ULONGLONG now = GetTickCount64();
+        // Keep retrying presentRegister every 1.5 s until ViceHook hooks the D3D12 swapchain.
+        if (g_presentId.load(std::memory_order_acquire) <= 0 && now - lastHookTry >= 1500ull) {
+            lastHookTry = now;
+            registerPresentHook(true);
+        }
+        // Hot-reload materials.json, toon_ramp.png, and cel_core.hlsl automatically when modified on disk.
+        if (g_loader && now - lastHotCheck >= 2000ull) {
+            lastHotCheck = now;
+            if (g_loader->checkHotReload() && g_pass) {
+                g_pass->requestReload();
+            }
+        }
         if (g_cycleRequested.exchange(false, std::memory_order_acq_rel) && g_pass) {
             const ViceCelConfig cur = g_pass->config();
             const int next = (cur.preset + 1) % 6;
@@ -109,7 +138,7 @@ void scriptMain() {
     }
 }
 
-// ---- Public C-ABI implementation exported to VicePeds.asi ----
+// ---- Public C-ABI v2 implementation exported to VicePeds.asi ----
 int apiIsReady() {
     if (!g_pass) return 0;
     return g_presentId.load(std::memory_order_acquire) > 0 ? 1 : 0;
@@ -175,6 +204,27 @@ void apiGetStatus(ViceCelStatus* outStatus) {
     }
 }
 
+int apiReloadMaterials() {
+    int count = 0;
+    if (g_loader) count = g_loader->reload();
+    if (g_pass) g_pass->requestReload();
+    return count;
+}
+
+int apiGetMaterialCount() {
+    return g_loader ? g_loader->stats().loadedProfiles : 0;
+}
+
+void apiGetDiagnostics(ViceCelDiagnostics* outDiag) {
+    if (!outDiag || outDiag->size < sizeof(ViceCelDiagnostics)) return;
+    std::memset(outDiag, 0, sizeof(ViceCelDiagnostics));
+    outDiag->size = sizeof(ViceCelDiagnostics);
+    outDiag->presentHooked = g_presentId.load(std::memory_order_acquire) > 0 ? 1 : 0;
+    if (g_pass) {
+        g_pass->fillDiagnostics(*outDiag);
+    }
+}
+
 const ViceCelApi g_api = {
     VICECEL_API_VERSION,
     kModVersion,
@@ -189,6 +239,9 @@ const ViceCelApi g_api = {
     &apiSubmitPedRegion,
     &apiEndPedFrame,
     &apiGetStatus,
+    &apiReloadMaterials,
+    &apiGetMaterialCount,
+    &apiGetDiagnostics,
 };
 
 }  // namespace
@@ -205,12 +258,16 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID exiting) {
         if (n > 0 && n < MAX_PATH) {
             const std::wstring full(path, n);
             const size_t slash = full.find_last_of(L"\\/");
-            const std::wstring modsDir = slash != std::wstring::npos ? full.substr(0, slash) : L".";
-            g_iniPath = modsDir + L"\\ViceCel.ini";
-            g_shaderDir = modsDir + L"\\ViceCel";
+            g_modsDir = slash != std::wstring::npos ? full.substr(0, slash) : L".";
+            g_iniPath = g_modsDir + L"\\ViceCel.ini";
+            g_shaderDir = g_modsDir + L"\\ViceCel";
         }
+        g_loader = new vicecel::MaterialLoader();
+        g_loader->setDirectories(g_modsDir, g_shaderDir);
+        g_loader->setLogCallback([](const char* msg) { ::logLine(msg); });
         g_pass = new vicecel::D3D12Pass();
         g_pass->setShaderDir(g_shaderDir);
+        g_pass->setMaterialLoader(g_loader);
         loadIni();
         scriptRegister(module, scriptMain);
         keyboardHandlerRegister(onKey);
@@ -225,6 +282,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID exiting) {
         scriptUnregister(module);
         delete g_pass;
         g_pass = nullptr;
+        delete g_loader;
+        g_loader = nullptr;
     }
     return TRUE;
 }

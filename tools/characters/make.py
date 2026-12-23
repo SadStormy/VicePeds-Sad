@@ -115,7 +115,10 @@ def from_glb(glb):
         raise Stop("Open this file in the importer and save it from there.")
     atlas, mod, fphead = os.path.join(BUILD, "atlas"), os.path.join(BUILD, "mod"), os.path.join(BUILD, "fphead")
     say(step="textures", text="Combining the textures")
-    tool([os.path.join(ROOT, "tools", "zdd", "atlas.py"), os.path.abspath(glb), atlas])
+    atlas_args = [os.path.join(ROOT, "tools", "zdd", "atlas.py"), os.path.abspath(glb), atlas]
+    if info.get("facial", {}).get("keepMouth"):
+        atlas_args += ["--skip", "eyelash"]
+    tool(atlas_args)
     say(step="model", text="Building the game's model files")
     build_args = [os.path.join(ROOT, "tools", "zdd", "build.py"), "--textures", atlas, "--target", KINDS[kind]["target"], "--into", "jeans", "--game", GAME,
                   "--mod", mod, "--vicerpf", install.VICERPF, "--own-skeleton", "--body"]
@@ -127,9 +130,16 @@ def from_glb(glb):
     tool(build_args, isolated=True)
     images = [os.path.join(at(mod, install.STORE), f"{k:016x}.png") for k in (COLOUR, NORMAL)]
     shine = os.path.join(atlas, "shine.png")
+    mat_assets = {
+        k: p for k, p in (
+            ("matmask", os.path.join(atlas, "material_mask.png")),
+            ("emissive", os.path.join(atlas, "emissive.png")),
+            ("atlasmeta", os.path.join(atlas, "atlas_meta.json")),
+        ) if os.path.isfile(p)
+    }
     was_piece = KINDS[kind]["piece"]
     has_fphead = all(os.path.isfile(os.path.join(fphead, f"{was_piece}{e}.zdd")) for e in ENDS)
-    return mod, images, (shine if os.path.isfile(shine) else None), (fphead if has_fphead else None), info, kind
+    return mod, images, (shine if os.path.isfile(shine) else None), (fphead if has_fphead else None), mat_assets, info, kind
 
 
 def from_archives(root, names):
@@ -182,7 +192,8 @@ def pack_images(names, cid, images, shine=None):
     os.makedirs(at(mods, UI))
     items = [("colour", COLOUR, images[0]), ("normal", NORMAL, images[1])]
     if shine and os.path.isfile(shine):
-        items.append(("shine", COLOUR, shine))
+        # Clone linear NORMAL descriptor (not sRGB COLOUR) so roughness/metallic channels stay linear without sRGB gamma distortion.
+        items.append(("shine", NORMAL, shine))
     keys = {k: name64(f"csw_{cid}_{k}") for k, _, _ in items}
     store.grow(at(GAME, UI), at(st, UI), [(at(GAME, install.STORE), old, keys[k]) for k, old, _ in items])
     for k, _, path in items:
@@ -222,7 +233,7 @@ def make(source, name, out):
         shutil.copy(install.NAMES, names)
         with open(names, "a", encoding="utf-8") as f:
             f.write("\n".join(["", *[p + e for p in (was_piece, piece, fphead_piece) for e in ENDS], was_body, body, LIKE, ped, ""]))
-        shine_path, fphead_dir, extra_info = None, None, {}
+        shine_path, fphead_dir, mat_assets, extra_info = None, None, {}, {}
         if source in ("installed", "shelf"):
             entry = install.load()[source]
             root = install.RPF if source == "installed" else install.SHELF
@@ -233,7 +244,7 @@ def make(source, name, out):
             mod, images, _ = from_archives(root, names)
             height = entry.get("height")
         else:
-            mod, images, shine_path, fphead_dir, extra_info, kind = from_glb(source)
+            mod, images, shine_path, fphead_dir, mat_assets, extra_info, kind = from_glb(source)
             height = extra_info.get("height")
 
         say(step="pack", text="Packing the character")
@@ -268,7 +279,11 @@ def make(source, name, out):
             for old, k in ((COLOUR, "colour"), (NORMAL, "normal")):
                 blobs[k] = image(at(root, install.STORE), old)
         else:
-            blobs.update(pack_images(names, cid, images, shine=shine_path))
+            # Only pack shine into .character when outfit.xml actually references csw_{cid}_shine.
+            blobs.update(pack_images(names, cid, images, shine=(shine_path if use_custom_shine else None)))
+        for asset_key, asset_path in mat_assets.items():
+            with open(asset_path, "rb") as f:
+                blobs[asset_key] = f.read()
         if source not in ("installed", "shelf"):  # the model itself, so that places.py can put them in Jason's or Lucia's place
             with open(source, "rb") as f:
                 blobs["source"] = f.read()

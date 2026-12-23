@@ -11,12 +11,24 @@ import {
   MAX_PHYSICS_BONES,
   RUNTIME_ACTIVE_SLOT_BUDGET,
   PHYSICS_SLOTS,
+  JOINT_TYPES,
+  COLLIDER_TYPES,
+  XPBD_COMPLIANCE,
   availablePhysicsSlots,
   classifyPhysicsBone,
   autoPhysics,
+  autoBodyColliders,
+  autoBoneConstraints,
   linkPhysicsChains,
   mirrorPhysicsEntry,
   serializePhysics,
+  projectSphereLimit,
+  projectCapsuleLimit,
+  projectBoxLimit,
+  projectPlanarLimit,
+  clampEllipticalAngle,
+  applyJointAngleLimit,
+  solveXpbdBoneConstraint,
   PhysicsPreview,
 } from "../src/physics.js";
 
@@ -209,6 +221,93 @@ preview.setWind(false);
 preview.reset();
 const resetAngle = ponyBone.quaternion.angleTo(restQ);
 check(resetAngle < 1e-5, "PhysicsPreview.reset() restores exact rest quaternion");
+
+// 6. KawaiiPhysics Joints, Body Colliders, XPBD Bone Links, and v2 serialization.
+const cols = autoBodyColliders(TARGETS.female, fitted);
+check(
+  cols.length >= 9 &&
+    cols.some((c) => c.id === "head_sphere" && c.type === "sphere") &&
+    cols.some((c) => c.id === "ribcage_plane" && c.type === "planar") &&
+    cols.some((c) => c.id === "l_thigh_capsule" && c.type === "capsule") &&
+    cols.some((c) => c.id === "ground_floor" && c.type === "planar"),
+  `autoBodyColliders generated ${cols.length} anatomical GTA VI colliders including head, ribcage plane, thighs & floor`,
+);
+
+// Build synthetic 4-panel skirt ring using 4 waist bones at matching skirt-ring height on TARGETS.female.
+const skirtEntries = [
+  { gameBone: "BM_Stomach_low", sourceIndex: iSkirtL, preset: "cloth", region: "pelvis", chainDepth: 0 },
+  { gameBone: "BM_Stomach_L_low", sourceIndex: iSkirtL, preset: "cloth", region: "pelvis", chainDepth: 0 },
+  { gameBone: "BM_Stomach_R_low", sourceIndex: iSkirtL, preset: "cloth", region: "pelvis", chainDepth: 0 },
+  { gameBone: "HH_L_WaistRear", sourceIndex: iSkirtL, preset: "cloth", region: "pelvis", chainDepth: 0 },
+];
+const ringLinks = autoBoneConstraints(skirtEntries, src, fitted);
+check(ringLinks.length === 4 && ringLinks.every((l) => l.compliance === "leather"), `autoBoneConstraints generated closed 4-link leather XPBD skirt ring (got ${ringLinks.length})`);
+
+const serV2 = serializePhysics(phys, { colliders: cols, boneConstraints: ringLinks });
+check(
+  !Array.isArray(serV2) && serV2.version === 2 && serV2.bones.length === phys.length &&
+    serV2.colliders.length === cols.length &&
+    serV2.bones.every((b) => JOINT_TYPES[b.jointType] && typeof b.yawMin === "number" && typeof b.radius === "number"),
+  "serializePhysics emits v2 object with bones, colliders, boneConstraints, and jointType fields",
+);
+
+const fittedV2 = fit(src, map, TARGETS.female, {
+  physics: phys,
+  physicsColliders: cols,
+  physicsConstraints: [{ boneA: phys[0].gameBone, boneB: phys[1].gameBone, restLength: 0.14, compliance: "leather" }],
+});
+const embV2 = fittedV2.root.userData.characterswap.physics;
+check(
+  embV2?.version === 2 && embV2.colliders.length === cols.length && embV2.boneConstraints.length === 1,
+  "fit() embeds v2 physics object (bones + colliders + boneConstraints) into characterswap metadata",
+);
+
+// Direct KawaiiPhysics math checks: Sphere Inner/Outer, Capsule, Box (interior & exterior), Planar, Newton-Eberly, Hinge, XPBD.
+const spIn = new THREE.Vector3(0.02, 0, 0);
+projectSphereLimit(spIn, 0.02, new THREE.Vector3(0, 0, 0), 0.10, false);
+check(Math.abs(spIn.length() - 0.12) < 1e-4, "JS projectSphereLimit (Inner) pushes outside colRadius + boneRadius");
+
+const spOut = new THREE.Vector3(0.35, 0, 0);
+projectSphereLimit(spOut, 0.02, new THREE.Vector3(0, 0, 0), 0.15, true);
+check(Math.abs(spOut.length() - 0.13) < 1e-4, "JS projectSphereLimit (Outer) pulls inside colRadius - boneRadius");
+
+const capP = new THREE.Vector3(0.03, 0.10, 0);
+projectCapsuleLimit(capP, 0.02, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0.25, 0), 0.08);
+check(Math.abs(capP.x - 0.10) < 1e-4, "JS projectCapsuleLimit pushes cleanly off capsule segment");
+
+const boxIn = new THREE.Vector3(0.08, 0.01, 0.01);
+projectBoxLimit(boxIn, 0.02, new THREE.Vector3(0, 0, 0), new THREE.Quaternion(), new THREE.Vector3(0.10, 0.10, 0.10));
+check(Math.abs(boxIn.x - 0.12) < 1e-4, "JS projectBoxLimit pushes interior point out minimum-penetration face");
+
+const flP = new THREE.Vector3(0, -1.10, 0);
+projectPlanarLimit(flP, 0.03, new THREE.Vector3(0, -1.0, 0), new THREE.Vector3(0, 1, 0));
+check(Math.abs(flP.y - -0.97) < 1e-4, "JS projectPlanarLimit keeps tips above floor plane");
+
+const ellip = clampEllipticalAngle(35, 25, -6, 20, -12, 12);
+const eNorm = (ellip.pitch ** 2) / 400 + (ellip.yaw ** 2) / 144;
+check(ellip.clamped && Math.abs(eNorm - 1.0) < 1e-3, "JS Newton-Eberly clampEllipticalAngle lands cleanly on asymmetric ellipse");
+
+const hingeDir = applyJointAngleLimit(
+  new THREE.Vector3(0.6, -0.5, 0.6).normalize(),
+  new THREE.Vector3(0, -1, 0),
+  new THREE.Vector3(0, 0, 1),
+  new THREE.Vector3(1, 0, 0),
+  { jointType: "hinge", maxAngle: 40, pitchMin: -10, pitchMax: 40 },
+);
+check(Math.abs(hingeDir.x) < 1e-5, "JS applyJointAngleLimit (hinge) zeroes out-of-plane component");
+
+const xpA = new THREE.Vector3(0, 0, 0), xpB = new THREE.Vector3(0.40, 0, 0);
+solveXpbdBoneConstraint(xpA, xpB, 0.20, XPBD_COMPLIANCE.concrete.value, 1 / 120, { lambda: 0 });
+check(Math.abs(xpA.distanceTo(xpB) - 0.20) < 1e-3, "JS solveXpbdBoneConstraint (Concrete) enforces exact rest separation");
+
+const previewV2 = new PhysicsPreview(fittedV2, phys, {
+  colliders: cols,
+  boneConstraints: [{ boneA: phys[0].gameBone, boneB: phys[1].gameBone, restLength: 0.14, compliance: "leather" }],
+});
+previewV2.shake(28);
+for (let step = 0; step < 20; step++) previewV2.update(1 / 60, false);
+check(previewV2.items.every((it) => Number.isFinite(it.tipPos.x) && Number.isFinite(it.tipPos.y)), "PhysicsPreview with colliders & XPBD stays finite and stable");
+check(Object.keys(COLLIDER_TYPES).length === 4 && Object.keys(XPBD_COMPLIANCE).length === 7, "all 4 collider shapes and 7 KawaiiPhysics XPBD compliance tiers exported");
 
 console.log(bad ? `${bad} failed` : "all good");
 process.exit(bad ? 1 : 0);

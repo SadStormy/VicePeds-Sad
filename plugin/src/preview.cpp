@@ -424,6 +424,10 @@ State state() {
     return State::Waiting;
 }
 
+Ped currentPed() {
+    return (g_want != 0 && g_pedKey == g_want && g_ped.valid()) ? g_ped : Ped{};
+}
+
 void pause() {
     g_paused = true;
     while (g_spawning) WAIT(0);

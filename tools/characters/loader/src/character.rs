@@ -32,6 +32,8 @@ pub struct Character {
     pub colour: Image,
     pub normal: Image,
     pub shine: Option<Image>,
+    pub matmask: Option<Vec<u8>>,
+    pub emissive: Option<Vec<u8>>,
     pub physics: serde_json::Value,
     pub facial: serde_json::Value,
     pub materials: serde_json::Value,
@@ -130,6 +132,16 @@ pub fn read(exe: &Exe, path: &Path) -> Result<Character> {
     } else {
         None
     };
+    let matmask = if json["parts"]["matmask"].is_array() {
+        Some(part("matmask")?)
+    } else {
+        None
+    };
+    let emissive = if json["parts"]["emissive"].is_array() {
+        Some(part("emissive")?)
+    } else {
+        None
+    };
     let physics = json.get("physics").cloned().unwrap_or(serde_json::Value::Null);
     let facial = json.get("facial").cloned().unwrap_or(serde_json::Value::Null);
     let materials = json.get("materials").cloned().unwrap_or(serde_json::Value::Null);
@@ -139,7 +151,7 @@ pub fn read(exe: &Exe, path: &Path) -> Result<Character> {
         file, name, height, female, source, mean,
         model: part("model")?, fphead, body: part("body")?, outfit: part("outfit")?,
         colour: Image::parse(&part("colour")?)?, normal: Image::parse(&part("normal")?)?,
-        shine, physics, facial, materials, first_person, ik, id,
+        shine, matmask, emissive, physics, facial, materials, first_person, ik, id,
     };
     let p = c.piece();
     archive(exe, &c.model, &[(p.clone(), "zdd"), (format!("{p}+hi"), "zdd"), (format!("{p}+lo"), "zdd")]).context("its model")?;

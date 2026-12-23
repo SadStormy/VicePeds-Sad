@@ -1,12 +1,14 @@
-// ViceCel Core Shader (HLSL SM 5.0) — GTA VI Xbox Series S|X (1.0.2.1) / ViceHook D3D12 Frame Pass
+// ViceCel Core Shader v2 (HLSL SM 5.0) — GTA VI Xbox Series S|X (1.0.2.1) / ViceHook D3D12 Frame Pass
 // Implements:
-//   1. Cel Shading (Toon / Anime): luminance-preserving stepped diffuse bands, soft/crisp band ramp,
-//      anime shadow color shift, specular highlight step, directional edge rim light, and Sobel ink outlines.
-//   2. Subsurface Scattering (Skin SSS): skin-chroma bilateral warm hemoglobin scatter across shadow terminators.
-//   3. Emissive HDR Glow / Bloom: thresholded radial emissive halo respecting per-character emissive tint & boost.
-//   4. Alpha Cutout Edge Refinement: subtle silhouette anti-aliasing on high-contrast hair/cutout cards.
+//   1. Cel Shading (Toon / Anime): 256x4 Toon Ramp LUT (t1) + analytic fallback, anime shadow tint,
+//      specular step, directional edge rim light, and depth-attenuated Sobel ink outlines.
+//   2. Subsurface Scattering (Skin SSS): skin-chroma bilateral warm hemoglobin scatter across terminators.
+//   3. Emissive HDR Glow / Bloom: thresholded radial emissive halo respecting per-character tint & boost.
+//   4. Alpha Cutout Edge Refinement: gated silhouette anti-aliasing (zero HUD/world blur in Custom Peds mode).
+//   5. Full SDR (sRGB), Linear RTV, HDR10 (ST.2084 PQ), and scRGB (FP16) swapchain color-space fidelity.
 
 Texture2D<float4> gSceneTex : register(t0);
+Texture2D<float4> gToonRampTex : register(t1);
 SamplerState gLinearClamp : register(s0);
 
 struct PedRegionGPU {
@@ -20,13 +22,13 @@ struct PedRegionGPU {
 
 cbuffer ViceCelConstants : register(b0) {
     float4 gScreenSize;      // x=width, y=height, z=1/width, w=1/height
-    float4 gGlobalFlags;     // x=enabled, y=globalWorldCel, z=regionCount, w=isLinearTarget
+    float4 gGlobalFlags;     // x=enabled, y=globalWorldCel, z=regionCount, w=colorSpace (0=sRGB,1=Linear,2=HDR10,3=scRGB)
     float4 gCelParams;       // x=bands, y=smoothness, z=rimStrength, w=outlineStrength
     float4 gCelShadowTint;   // xyz=shadowTint, w=outlineThreshold
     float4 gCelRimColor;     // xyz=rimColor, w=sssStrength
     float4 gOutlineColor;    // xyz=outlineColor, w=sssRadius
     float4 gSssTint;         // xyz=sssTint, w=emissiveBoost
-    float4 gExtra;           // x=emissiveThreshold, y=alphaEdgeSmooth, z=0, w=0
+    float4 gExtra;           // x=emissiveThreshold, y=alphaEdgeSmooth, z=useToonRampLut, w=timeSec
     PedRegionGPU gRegions[16];
 };
 
@@ -35,7 +37,6 @@ struct VSOut {
     float2 uv  : TEXCOORD0;
 };
 
-// Fullscreen triangle (no vertex buffer needed).
 VSOut VSMain(uint vid : SV_VertexID) {
     VSOut o;
     float2 p = float2((vid << 1) & 2, vid & 2);
@@ -48,27 +49,55 @@ float luma(float3 c) {
     return dot(c, float3(0.2126, 0.7152, 0.0722));
 }
 
-float3 toLinear(float3 c, float isLinear) {
-    return isLinear > 0.5 ? c : pow(max(c, 0.0), 2.2);
+// ST.2084 PQ EOTF / OETF for HDR10 R10G10B10A2_UNORM backbuffers (normalized to SDR-equivalent 200-nit white).
+float3 pqToLinear(float3 pq) {
+    const float m1 = 0.1593017578125;
+    const float m2 = 78.84375;
+    const float c1 = 0.8359375;
+    const float c2 = 18.8515625;
+    const float c3 = 18.6875;
+    float3 p = pow(max(pq, 0.0), 1.0 / m2);
+    float3 num = max(p - c1, 0.0);
+    float3 den = max(c2 - c3 * p, 1e-5);
+    return pow(num / den, 1.0 / m1) * 50.0; // 10000 nits / 200 nit paper white
 }
 
-float3 toTargetSpace(float3 c, float isLinear) {
-    return isLinear > 0.5 ? c : pow(max(c, 0.0), 1.0 / 2.2);
+float3 linearToPq(float3 lin) {
+    const float m1 = 0.1593017578125;
+    const float m2 = 78.84375;
+    const float c1 = 0.8359375;
+    const float c2 = 18.8515625;
+    const float c3 = 18.6875;
+    float3 y = pow(max(lin / 50.0, 0.0), m1);
+    return pow((c1 + c2 * y) / (1.0 + c3 * y), m2);
 }
 
-// Smoothly detects warm organic skin tones so screen-space SSS warms skin terminators without smearing clothes/sky.
+float3 toLinear(float3 c, float colorSpace) {
+    if (colorSpace > 2.5) return c;                    // scRGB FP16 (already linear, preserve extended gamut)
+    if (colorSpace > 1.5) return pqToLinear(c);        // HDR10 PQ
+    if (colorSpace > 0.5) return c;                    // Hardware sRGB RTV (already linear)
+    return pow(max(c, 0.0), 2.2);                      // 8-bit UNORM sRGB
+}
+
+float3 toTargetSpace(float3 c, float colorSpace) {
+    if (colorSpace > 2.5) return c;                    // scRGB FP16 (do NOT clip wide gamut)
+    if (colorSpace > 1.5) return linearToPq(max(c, 0.0));
+    if (colorSpace > 0.5) return max(c, 0.0);
+    return pow(max(c, 0.0), 1.0 / 2.2);
+}
+
 float skinLikelihood(float3 rgb) {
-    float r = rgb.r, g = rgb.g, b = rgb.b;
+    float3 c = saturate(rgb);
+    float r = c.r, g = c.g, b = c.b;
     float cb = -0.168736 * r - 0.331264 * g + 0.5 * b;
     float cr =  0.5 * r - 0.418688 * g - 0.081312 * b;
     float warm = smoothstep(0.015, 0.085, cr) * (1.0 - smoothstep(0.24, 0.36, cr));
     float coolGuard = smoothstep(-0.18, -0.02, cb) * (1.0 - smoothstep(0.05, 0.14, cb));
-    float notDark = smoothstep(0.03, 0.14, luma(rgb));
-    float notBlown = 1.0 - smoothstep(0.88, 1.05, luma(rgb));
+    float notDark = smoothstep(0.03, 0.14, luma(c));
+    float notBlown = 1.0 - smoothstep(0.88, 1.05, luma(c));
     return saturate(warm * coolGuard * notDark * notBlown);
 }
 
-// Smooth rounded-ellipse mask inside a projected ped screen rect [u0,v0,u1,v1] so custom ped shading has zero hard box edges.
 float pedMask(float2 uv, float4 rect) {
     float2 center = 0.5 * (rect.xy + rect.zw);
     float2 halfExt = max(0.5 * (rect.zw - rect.xy), float2(1e-4, 1e-4));
@@ -78,7 +107,6 @@ float pedMask(float2 uv, float4 rect) {
     return inside * (1.0 - smoothstep(0.65, 1.05, dist));
 }
 
-// Smooth stepped toon/anime quantization preserving hue while shifting dark bands toward anime shadow tint.
 float3 applyCelShading(
     float3 col,
     float bands,
@@ -90,39 +118,48 @@ float3 applyCelShading(
     float outlineStrength,
     float outlineThresh,
     float3 outlineColor,
-    float brightNeighbor
+    float brightNeighbor,
+    float useLut
 ) {
     float y = max(luma(col), 1e-4);
     float3 chroma = col / y;
-
-    // Preserve highlight dynamic range while stepping mid/shadow diffuse luminance into crisp anime bands.
     float yClamped = saturate(y);
-    float scaled = yClamped * bands;
-    float bandIdx = floor(scaled);
-    float bandFrac = frac(scaled);
-    float soft = clamp(smoothness, 0.01, 0.45);
-    float stepped = (bandIdx + smoothstep(0.5 - soft, 0.5 + soft, bandFrac)) / bands;
-    // Gently lift lowest band so shadows stay stylized and readable (classic anime look).
-    float toonY = lerp(stepped, yClamped, 0.14);
-    if (y > 1.0) toonY += (y - 1.0); // keep HDR specular/emissive intact
 
-    // Anime shadow tinting: shift shadow bands subtly toward shadowTint while keeping lit bands pure.
-    float shadowWeight = 1.0 - smoothstep(0.18, 0.62, toonY);
+    float toonY;
+    float shadowWeight;
+    float specStep;
+
+    if (useLut > 0.5) {
+        // Sample 256x4 Toon Ramp LUT (row 0=2 bands, row 1=3 bands, row 2=4 bands, row 3=5 bands).
+        float rowV = saturate((clamp(bands, 2.0, 5.0) - 2.0) / 3.0);
+        rowV = (rowV * 3.0 + 0.5) / 4.0;
+        float4 ramp = gToonRampTex.SampleLevel(gLinearClamp, float2(yClamped, rowV), 0.0);
+        // Blend LUT curve gently with analytic smoothness so F3 smoothness sliders remain responsive.
+        float scaled = yClamped * bands;
+        float soft = clamp(smoothness, 0.01, 0.45);
+        float analytic = lerp((floor(scaled) + smoothstep(0.5 - soft, 0.5 + soft, frac(scaled))) / bands, yClamped, 0.14);
+        toonY = lerp(ramp.r, analytic, 0.25);
+        shadowWeight = ramp.g;
+        specStep = ramp.b * 0.12;
+    } else {
+        float scaled = yClamped * bands;
+        float soft = clamp(smoothness, 0.01, 0.45);
+        float stepped = (floor(scaled) + smoothstep(0.5 - soft, 0.5 + soft, frac(scaled))) / bands;
+        toonY = lerp(stepped, yClamped, 0.14);
+        shadowWeight = 1.0 - smoothstep(0.18, 0.62, toonY);
+        specStep = smoothstep(0.78, 0.86, yClamped) * 0.12;
+    }
+    if (y > 1.0) toonY += (y - 1.0); // preserve HDR highlights & emissive
+
     float3 tintedChroma = lerp(chroma, chroma * shadowTint, shadowWeight * 0.68);
-    // Slight anime saturation boost in midtones.
     float3 toonCol = tintedChroma * toonY;
     float midMask = smoothstep(0.12, 0.35, toonY) * (1.0 - smoothstep(0.75, 0.98, toonY));
     toonCol = lerp(float3(toonY, toonY, toonY), toonCol, 1.0 + 0.14 * midMask);
-
-    // Stylized anime specular pop on bright surfaces.
-    float specStep = smoothstep(0.78, 0.86, yClamped) * 0.12;
     toonCol += specStep * lerp(float3(1.0, 1.0, 1.0), chroma, 0.35);
 
-    // Anime rim light along bright silhouette edges.
     float rimFactor = saturate((brightNeighbor - y) * 3.5) * smoothstep(0.06, 0.28, edgeMag) * rimStrength;
     toonCol += rimColor * rimFactor * 0.45;
 
-    // Sobel anime ink outlines.
     float ink = smoothstep(outlineThresh, outlineThresh + 0.14, edgeMag) * saturate(outlineStrength);
     toonCol = lerp(toonCol, outlineColor * (0.35 + 0.65 * toonY), ink * 0.85);
     return max(toonCol, 0.0);
@@ -132,68 +169,84 @@ float4 PSMain(VSOut inp) : SV_TARGET {
     float4 raw = gSceneTex.Sample(gLinearClamp, inp.uv);
     if (gGlobalFlags.x < 0.5) return raw;
 
-    float isLinear = gGlobalFlags.w;
-    float3 center = toLinear(raw.rgb, isLinear);
+    float colorSpace = gGlobalFlags.w;
     float2 texel = gScreenSize.zw;
+    bool globalOn = gGlobalFlags.y > 0.5;
 
-    // Resolve effective parameters (global world vs closest/strongest overlapping custom ped region).
-    float celWeight = gGlobalFlags.y > 0.5 ? 1.0 : 0.0;
+    float celWeight = globalOn ? 1.0 : 0.0;
     float bands = gCelParams.x;
     float smoothness = gCelParams.y;
     float rimStrength = gCelParams.z;
     float outlineStrength = gCelParams.w;
     float outlineThresh = gCelShadowTint.w;
     float3 shadowTint = gCelShadowTint.xyz;
-    float sssStrength = gGlobalFlags.y > 0.5 ? gCelRimColor.w : 0.0;
+    float sssStrength = globalOn ? gCelRimColor.w : 0.0;
     float sssRadius = gOutlineColor.w;
     float3 sssTint = gSssTint.xyz;
-    float emissiveBoost = gGlobalFlags.y > 0.5 ? gSssTint.w : 0.0;
+    float emissiveBoost = globalOn ? gSssTint.w : 0.0;
     float3 emissiveTint = float3(1.0, 1.0, 1.0);
-    float alphaEdge = gExtra.y;
-    float pedOverrideWeight = 0.0;
+    // Gate alphaEdge by globalOn so Custom Peds mode never blurs the world or HUD!
+    float alphaEdge = globalOn ? gExtra.y : 0.0;
 
+    // Pick the single strongest / nearest overlapping ped region to prevent cross-ped parameter bleed.
+    int bestIdx = -1;
+    float bestWeight = 0.0;
+    float bestDepth = 1e6;
     int count = min((int)gGlobalFlags.z, 16);
     [loop]
     for (int i = 0; i < count; ++i) {
         float m = pedMask(inp.uv, gRegions[i].rect);
-        if (m > pedOverrideWeight) {
-            pedOverrideWeight = m;
-            if (gRegions[i].celParams.x > 0.5) {
-                celWeight = max(celWeight, m);
-                bands = lerp(bands, gRegions[i].celParams.y, m);
-                smoothness = lerp(smoothness, gRegions[i].celParams.z, m);
-                rimStrength = lerp(rimStrength, gRegions[i].celParams.w, m);
-                shadowTint = lerp(shadowTint, gRegions[i].shadowOutline.xyz, m);
-                outlineStrength = lerp(outlineStrength, gRegions[i].shadowOutline.w, m);
-            }
-            if (gRegions[i].sssParams.w > 0.01) {
-                sssStrength = max(sssStrength, gRegions[i].sssParams.w * m);
-                sssTint = lerp(sssTint, gRegions[i].sssParams.xyz, m);
-                sssRadius = lerp(sssRadius, max(0.8, gRegions[i].extraParams.y * 3.0), m);
-            }
-            if (gRegions[i].emissiveParams.w > 0.01) {
-                emissiveBoost = max(emissiveBoost, gRegions[i].emissiveParams.w * m);
-                emissiveTint = lerp(emissiveTint, gRegions[i].emissiveParams.xyz, m);
-            }
-            if (gRegions[i].extraParams.z >= 0.5) {
-                alphaEdge = max(alphaEdge, gRegions[i].extraParams.w * m);
+        if (m > 0.005) {
+            float d = gRegions[i].extraParams.x;
+            if (m > bestWeight + 0.05 || (abs(m - bestWeight) <= 0.05 && d < bestDepth)) {
+                bestWeight = m;
+                bestDepth = d;
+                bestIdx = i;
             }
         }
     }
 
+    if (bestIdx >= 0) {
+        PedRegionGPU reg = gRegions[bestIdx];
+        float m = bestWeight;
+        // Attenuate outline strength gently at far camera distances so distant peds stay clean.
+        float distFade = saturate(1.18 - reg.extraParams.x * 0.025);
+        if (reg.celParams.x > 0.5) {
+            celWeight = max(celWeight, m);
+            bands = lerp(bands, reg.celParams.y, m);
+            smoothness = lerp(smoothness, reg.celParams.z, m);
+            rimStrength = lerp(rimStrength, reg.celParams.w, m);
+            shadowTint = lerp(shadowTint, reg.shadowOutline.xyz, m);
+            outlineStrength = lerp(outlineStrength, reg.shadowOutline.w * distFade, m);
+        }
+        if (reg.sssParams.w > 0.01) {
+            sssStrength = max(sssStrength, reg.sssParams.w * m);
+            sssTint = lerp(sssTint, reg.sssParams.xyz, m);
+            sssRadius = lerp(sssRadius, max(0.8, reg.extraParams.y * 3.0), m);
+        }
+        if (reg.emissiveParams.w > 0.01) {
+            emissiveBoost = max(emissiveBoost, reg.emissiveParams.w * m);
+            emissiveTint = lerp(emissiveTint, reg.emissiveParams.xyz, m);
+        }
+        if (reg.extraParams.z >= 0.5) {
+            alphaEdge = max(alphaEdge, reg.extraParams.w * m);
+        }
+    }
+
+    // Exact zero-overhead passthrough for all untouched world & HUD pixels in Custom Peds mode.
     if (celWeight < 0.005 && sssStrength < 0.005 && emissiveBoost < 0.005 && alphaEdge < 0.005) {
         return raw;
     }
 
-    // 3x3 neighborhood sample for Sobel ink outlines, rim gradient, and alpha cutout edge smoothing.
-    float3 sTL = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2(-1, -1)).rgb, isLinear);
-    float3 sTC = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2( 0, -1)).rgb, isLinear);
-    float3 sTR = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2( 1, -1)).rgb, isLinear);
-    float3 sML = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2(-1,  0)).rgb, isLinear);
-    float3 sMR = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2( 1,  0)).rgb, isLinear);
-    float3 sBL = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2(-1,  1)).rgb, isLinear);
-    float3 sBC = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2( 0,  1)).rgb, isLinear);
-    float3 sBR = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2( 1,  1)).rgb, isLinear);
+    float3 center = toLinear(raw.rgb, colorSpace);
+    float3 sTL = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2(-1, -1)).rgb, colorSpace);
+    float3 sTC = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2( 0, -1)).rgb, colorSpace);
+    float3 sTR = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2( 1, -1)).rgb, colorSpace);
+    float3 sML = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2(-1,  0)).rgb, colorSpace);
+    float3 sMR = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2( 1,  0)).rgb, colorSpace);
+    float3 sBL = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2(-1,  1)).rgb, colorSpace);
+    float3 sBC = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2( 0,  1)).rgb, colorSpace);
+    float3 sBR = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2( 1,  1)).rgb, colorSpace);
 
     float lTL = luma(sTL), lTC = luma(sTC), lTR = luma(sTR);
     float lML = luma(sML), lMC = luma(center), lMR = luma(sMR);
@@ -208,14 +261,12 @@ float4 PSMain(VSOut inp) : SV_TARGET {
 
     float3 result = center;
 
-    // 1. Alpha Cutout Edge Anti-Aliasing (softens aliased alpha-test stair-stepping on hair/lace edges).
     if (alphaEdge > 0.01 && edgeMag > 0.14) {
         float3 avg4 = 0.25 * (sTC + sBC + sML + sMR);
         float blend = saturate((edgeMag - 0.14) * 1.4) * alphaEdge * 0.35;
         result = lerp(result, avg4, blend);
     }
 
-    // 2. Subsurface Scattering (Skin SSS): bilateral warm scatter across skin shadow terminators.
     if (sssStrength > 0.01) {
         float skin = skinLikelihood(result);
         if (skin > 0.02) {
@@ -228,7 +279,7 @@ float4 PSMain(VSOut inp) : SV_TARGET {
             };
             [unroll]
             for (int k = 0; k < 4; ++k) {
-                float3 nCol = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * kOffsets[k] * rad).rgb, isLinear);
+                float3 nCol = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * kOffsets[k] * rad).rgb, colorSpace);
                 float diff = length(nCol - result);
                 float w = exp(-diff * 6.5) * (0.4 + 0.6 * skinLikelihood(nCol));
                 acc += nCol * w;
@@ -242,25 +293,14 @@ float4 PSMain(VSOut inp) : SV_TARGET {
         }
     }
 
-    // 3. Cel Shading (Toon / Anime): quantized lighting bands + rim light + ink outline.
     if (celWeight > 0.005) {
         float3 celled = applyCelShading(
-            result,
-            max(2.0, bands),
-            smoothness,
-            shadowTint,
-            rimStrength,
-            gCelRimColor.xyz,
-            edgeMag,
-            outlineStrength,
-            outlineThresh,
-            gOutlineColor.xyz,
-            brightNeighbor
-        );
+            result, max(2.0, bands), smoothness, shadowTint,
+            rimStrength, gCelRimColor.xyz, edgeMag,
+            outlineStrength, outlineThresh, gOutlineColor.xyz, brightNeighbor, gExtra.z);
         result = lerp(result, celled, celWeight);
     }
 
-    // 4. Emissive HDR Bloom / Glow pass.
     if (emissiveBoost > 0.01) {
         float thresh = max(0.35, gExtra.x);
         float3 glow = float3(0.0, 0.0, 0.0);
@@ -270,7 +310,7 @@ float4 PSMain(VSOut inp) : SV_TARGET {
         };
         [unroll]
         for (int b = 0; b < 8; ++b) {
-            float3 tap = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * kBloom[b]).rgb, isLinear);
+            float3 tap = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * kBloom[b]).rgb, colorSpace);
             float over = max(luma(tap) - thresh, 0.0);
             glow += tap * over;
         }
@@ -278,5 +318,5 @@ float4 PSMain(VSOut inp) : SV_TARGET {
         result += glow * emissiveTint;
     }
 
-    return float4(toTargetSpace(max(result, 0.0), isLinear), raw.a);
+    return float4(toTargetSpace(result, colorSpace), raw.a);
 }

@@ -70,6 +70,7 @@ jobs:
           python3 tools/zdd/test_atlas_materials.py
           python3 tools/zdd/test_bone_protect.py
           python3 tools/zdd/test_fp_split.py
+          python3 tools/zdd/test_materials_pipeline.py
 
       - name: Build and test Rust crates
         run: |
@@ -92,7 +93,7 @@ jobs:
           /tmp/facialtest
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Iplugin/src tests/fptest.cpp plugin/src/firstperson.cpp -o /tmp/fptest
           /tmp/fptest
-          g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Icelshading/src -Icelshading/include tests/celtest.cpp celshading/src/cel_params.cpp -o /tmp/celtest
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -DVP_UNIT_TEST -Icelshading/src -Icelshading/include tests/celtest.cpp celshading/src/cel_params.cpp celshading/src/material_loader.cpp -o /tmp/celtest
           /tmp/celtest
 
   windows-build:

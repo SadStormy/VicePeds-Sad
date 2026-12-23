@@ -1,4 +1,7 @@
-// Bridge between VicePeds.asi and the required ViceCel.asi Core mod (Cel Shading, Skin SSS, Emissive & Alpha).
+// Runtime bridge between VicePeds.asi and the required ViceCel.asi (Cel Shading / Materials Core mod v2).
+// Verifies ViceCel.asi via ViceCel_GetApi() without hijacking ViceHook's shadow-copy loader,
+// drives native GTA VI emissive & whole-body alpha safely, projects custom player + NPC + F3 preview peds
+// with partial-visibility bone anchoring, and syncs live F3 Settings & hot-reload with ViceCel D3D12.
 #pragma once
 
 #include <cstdint>
@@ -9,34 +12,43 @@
 
 namespace cel_bridge {
 
-// Connects to ViceCel.asi (verifying Core API >= v1) and loads loader\materials.json + VicePeds.materials.json.
+// Connects to ViceCel.asi (if already loaded by ViceHook) and loads character material profiles.
+// Returns true if ViceCel Core API is connected and valid.
 bool init(const std::wstring& modsDir);
-void reloadProfiles();
+
+// Reloads VicePeds.materials.json + Custom Characters\loader\materials.json (and ViceCel D3D12 assets if connected).
+int reloadProfiles();
+
+// Tears down active frame regions cleanly on unload.
 void onUnload();
 
-// True when ViceCel.asi is loaded and exports a valid Core API.
+// True when ViceCel.asi is loaded and passes ViceCel_GetApi() validation.
 bool connected();
 const std::string& missingReason();
 const char* modVersion();
 
-// Per-frame tick: updates PED::SET_PED_EMISSIVE_SCALE, ENTITY::SET_ENTITY_ALPHA, and submits projected ped regions to ViceCel.asi.
-// When firstPerson is true, skips projecting the player's own screen-space ellipse so looking down at torso/hands has no seam.
-void tick(Ped player, const std::vector<Ped>& extraPeds, bool firstPerson = false);
+// Human-readable diagnostic status for the F3 Settings detail bar (e.g. "D3D12 Ready · 4 profiles · LUT on").
+std::string statusSummary();
 
-// Live F3 Settings controls synced with ViceCel.asi (persisted by main.cpp to VicePeds.ini).
+// Per-frame update: lazily reconnects to ViceCel.asi if loaded after VicePeds, syncs preset changes,
+// applies guarded native emissive & whole-body alpha, and submits screen-space ped regions
+// (skipping the player ellipse while in First Person, and including the F3 preview ped).
+void tick(Ped player, const std::vector<Ped>& extraPeds, bool firstPerson = false, Ped previewPed = Ped{});
+
+// Live F3 -> Settings controls (persisted in VicePeds.ini & synced to ViceCel.asi).
 int preset();
 void setPreset(int p);
 const char* presetLabel(int p);
 
-int sssLevel();
+int sssLevel();        // 0=Off, 1=Subtle, 2=Natural, 3=Strong
 void setSssLevel(int lvl);
 const char* sssLabel(int lvl);
 
-int outlineLevel();
+int outlineLevel();    // 0=Off, 1=Thin, 2=Medium, 3=Bold
 void setOutlineLevel(int lvl);
 const char* outlineLabel(int lvl);
 
-int emissiveLevel();
+int emissiveLevel();   // 0=Off, 1=Subtle, 2=Normal, 3=Bright
 void setEmissiveLevel(int lvl);
 const char* emissiveLabel(int lvl);
 

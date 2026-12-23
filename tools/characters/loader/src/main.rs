@@ -19,7 +19,7 @@ use vicerpf_core::hash::{joaat, name64};
 use vicerpf_core::rpf::Archive;
 use vicerpf_core::write::{self, Change};
 
-const VERSION: &str = "1.4.0";
+const VERSION: &str = "1.5.0";
 pub const LIKE: &str = "cs_lance_the_dancer"; // whose place in the lists a new person's is a copy of, and whose outfit
 pub const LIKE_WOMAN: &str = "cs_alicia"; // a woman's: one of the 906 on ambient_femalebody, Lucia's skeleton
 const LIKE_OUTFIT: u32 = 0x56E2_1FF9;
@@ -255,6 +255,7 @@ fn summarize_materials(obj: &serde_json::Map<String, Value>) -> Value {
     let raw_presets = obj.get("presets").and_then(Value::as_object).unwrap_or(obj);
     let mut alpha_mode = obj.get("alphaMode").and_then(Value::as_str).unwrap_or("OPAQUE").to_string();
     let mut min_opacity = obj.get("minOpacity").and_then(Value::as_f64).unwrap_or(1.0);
+    let explicit_whole = obj.get("wholeBodyOpacity").and_then(Value::as_f64);
     let mut alpha_cutoff = obj.get("alphaCutoff").and_then(Value::as_f64).unwrap_or(0.5);
     let mut sss_strength = obj.get("sssStrength").and_then(Value::as_f64).unwrap_or(0.0);
     let mut sss_radius = obj.get("sssRadius").and_then(Value::as_f64).unwrap_or(0.5);
@@ -262,17 +263,25 @@ fn summarize_materials(obj: &serde_json::Map<String, Value>) -> Value {
     let mut emissive_scale = obj.get("emissiveScale").and_then(Value::as_f64).unwrap_or(0.0);
     let mut emissive_color = obj.get("emissiveColor").cloned().unwrap_or_else(|| json!([1.0, 1.0, 1.0]));
     let mut has_cel = obj.get("hasCel").and_then(Value::as_bool).unwrap_or(false);
+    let mut cel_prio: i32 = if has_cel { 0 } else { -1 };
     let mut cel_bands = obj.get("celBands").and_then(Value::as_f64).unwrap_or(3.0);
     let mut cel_smooth = obj.get("celSmoothness").and_then(Value::as_f64).unwrap_or(0.08);
     let mut cel_rim = obj.get("celRim").and_then(Value::as_f64).unwrap_or(0.0);
     let mut cel_outline = obj.get("celOutline").and_then(Value::as_f64).unwrap_or(0.0);
     let mut cel_shadow = obj.get("celShadowTint").cloned().unwrap_or_else(|| json!([0.80, 0.76, 0.92]));
+    let mut blend_count = 0usize;
+    let mut blend_sum = 0.0f64;
+    let mut total_mats = 0usize;
 
     for v in raw_presets.values().filter_map(Value::as_object) {
+        total_mats += 1;
         if let Some(am) = v.get("alphaMode").and_then(Value::as_str) {
             if am.eq_ignore_ascii_case("BLEND") {
                 alpha_mode = "BLEND".into();
-                min_opacity = min_opacity.min(v.get("opacity").and_then(Value::as_f64).unwrap_or(0.5));
+                let op = v.get("opacity").and_then(Value::as_f64).unwrap_or(0.5);
+                min_opacity = min_opacity.min(op);
+                blend_count += 1;
+                blend_sum += op;
             } else if am.eq_ignore_ascii_case("MASK") && alpha_mode == "OPAQUE" {
                 alpha_mode = "MASK".into();
                 alpha_cutoff = v.get("alphaCutoff").and_then(Value::as_f64).unwrap_or(0.5);
@@ -291,18 +300,32 @@ fn summarize_materials(obj: &serde_json::Map<String, Value>) -> Value {
         }
         if v.get("celEnabled").and_then(Value::as_bool).unwrap_or(false) {
             has_cel = true;
-            cel_bands = v.get("celBands").and_then(Value::as_f64).unwrap_or(cel_bands);
-            cel_smooth = v.get("celSmoothness").and_then(Value::as_f64).unwrap_or(cel_smooth);
+            let prio = match v.get("preset").and_then(Value::as_str).unwrap_or("") {
+                "cel_skin" => 3,
+                "cel_toon" => 2,
+                "cel_hair" => 1,
+                _ => 0,
+            };
+            if prio > cel_prio {
+                cel_prio = prio;
+                cel_bands = v.get("celBands").and_then(Value::as_f64).unwrap_or(cel_bands);
+                cel_smooth = v.get("celSmoothness").and_then(Value::as_f64).unwrap_or(cel_smooth);
+                if let Some(sh) = v.get("celShadowTint") { cel_shadow = sh.clone(); }
+            }
             cel_rim = cel_rim.max(v.get("celRim").and_then(Value::as_f64).unwrap_or(0.45));
             cel_outline = cel_outline.max(v.get("celOutline").and_then(Value::as_f64).unwrap_or(0.45));
-            if let Some(sh) = v.get("celShadowTint") { cel_shadow = sh.clone(); }
         }
     }
+
+    let whole_body_opacity = explicit_whole.unwrap_or_else(|| {
+        if total_mats > 0 && blend_count == total_mats { blend_sum / blend_count as f64 } else { 1.0 }
+    });
 
     json!({
         "hasAlpha": alpha_mode != "OPAQUE",
         "alphaMode": alpha_mode,
         "minOpacity": min_opacity,
+        "wholeBodyOpacity": whole_body_opacity,
         "alphaCutoff": alpha_cutoff,
         "hasSss": sss_strength > 0.02,
         "sssStrength": sss_strength,
@@ -322,7 +345,8 @@ fn summarize_materials(obj: &serde_json::Map<String, Value>) -> Value {
 }
 
 /// What the menu reads: a line per character (key, height, name, file), and one per file left out ("!", file, why).
-/// Also writes loader\physics.json, loader\facial.json, loader\materials.json, and loader\firstperson.json for VicePeds.asi & ViceCel.asi.
+/// Also writes loader\physics.json, loader\facial.json, loader\materials.json, loader\firstperson.json,
+/// and extracts optional per-character material maps into loader\materials\ for VicePeds.asi & ViceCel.asi.
 fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &str) -> Result<()> {
     let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
     let mut s = String::new();
@@ -332,17 +356,37 @@ fn write_list(at: &Place, list: &[Character], bad: &[(String, String)], fault: &
         serde_json::Map::new(),
         serde_json::Map::new(),
     );
+    let mats_dir = at.loader.join("materials");
     for c in list {
         let key = format!("{:016x}", name64(&c.ped()));
         writeln!(s, "{key}\t{:.2}\t{}\t{}\t{}\t{}\t{}", c.height, clean(&c.name), clean(&c.file), if c.female { "female" } else { "male" }, c.ped(), if c.source { "source" } else { "" })?;
-        if c.physics.is_array() && !c.physics.as_array().unwrap().is_empty() {
+        let has_phys = c.physics.as_array().is_some_and(|a| !a.is_empty())
+            || c.physics.as_object().is_some_and(|o| !o.is_empty());
+        if has_phys {
             phys.insert(key.clone(), c.physics.clone());
         }
         if c.facial.is_object() && !c.facial.as_object().unwrap().is_empty() {
             face.insert(key.clone(), c.facial.clone());
         }
+        let mut mask_rel: Option<String> = None;
+        let mut emis_rel: Option<String> = None;
+        if let Some(bytes) = &c.matmask {
+            if std::fs::create_dir_all(&mats_dir).is_ok() && std::fs::write(mats_dir.join(format!("{key}_mask.png")), bytes).is_ok() {
+                mask_rel = Some(format!("Custom Characters\\loader\\materials\\{key}_mask.png"));
+            }
+        }
+        if let Some(bytes) = &c.emissive {
+            if std::fs::create_dir_all(&mats_dir).is_ok() && std::fs::write(mats_dir.join(format!("{key}_emissive.png")), bytes).is_ok() {
+                emis_rel = Some(format!("Custom Characters\\loader\\materials\\{key}_emissive.png"));
+            }
+        }
         if let Some(obj) = c.materials.as_object() {
-            mats.insert(key.clone(), summarize_materials(obj));
+            let mut summary = summarize_materials(obj);
+            if let Some(so) = summary.as_object_mut() {
+                if let Some(p) = mask_rel { so.insert("maskPath".into(), Value::String(p)); }
+                if let Some(p) = emis_rel { so.insert("emissivePath".into(), Value::String(p)); }
+            }
+            mats.insert(key.clone(), summary);
         }
         if let Some(obj) = c.first_person.as_object() {
             let mut rec = obj.clone();
@@ -379,13 +423,16 @@ fn load(at: &Place, log: &mut String) -> Result<()> {
     files.sort_by_key(|p| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase());
     let off = at.loader.join("off.txt").is_file();
     if off { files.clear() }
-    let mine: Vec<Value> = files.iter().map(|p| json!([p.file_name().unwrap().to_string_lossy(), mark(p)])).collect();
+    let mine: Vec<Value> = files.iter().map(|p| json!([p.file_name().unwrap_or_default().to_string_lossy(), mark(p)])).collect();
     let theirs = ["common.rpf", "packs.rpf", STORE, "game_scarlett_master.exe"].map(|f| mark(&at.game.join(f)));
     let now = json!([VERSION, mine, theirs, mark(&at.out("packs.rpf"))]);
     let record = at.loader.join("state.json");
     let state = at.state();
     let places = || FILES.map(|f| (f, mark(&at.out(f)))).into_iter().collect::<std::collections::BTreeMap<_, _>>();
-    if state["for"] == now && state["places"] == json!(places()) {
+    let runtime_jsons_present = ["list.txt", "physics.json", "facial.json", "materials.json", "firstperson.json"]
+        .iter()
+        .all(|f| at.loader.join(f).is_file());
+    if state["for"] == now && state["places"] == json!(places()) && runtime_jsons_present {
         writeln!(log, "nothing changed since the last start (characters: {})", state["count"])?;
         return Ok(());
     }

@@ -1,4 +1,5 @@
-// Portable C++17 unit tests for VicePeds Jiggle Physics solver, boneTagOf hashing, and 64-slot bone budget.
+// Portable C++17 unit tests for VicePeds Jiggle Physics solver, KawaiiPhysics Joints/Colliders/XPBD,
+// boneTagOf hashing, and 64-slot bone budget.
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -13,6 +14,10 @@ void check(bool ok, const char* what) {
     printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) ++bad;
 }
+float dist3(const jiggle::Vec3& a, const jiggle::Vec3& b) {
+    const float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
 }  // namespace
 
 int main() {
@@ -22,7 +27,7 @@ int main() {
     check(vh_ext::boneTagOf("SKEL_R_FOREARM") == 0xD3AB, "SKEL_R_FOREARM bone tag == 0xD3AB");
     check(vh_ext::boneTagOf("SEC_L_Full_Breast") != vh_ext::boneTagOf("SEC_R_Full_Breast"), "L/R breast bone tags distinct");
 
-    // 2. Verify JSON profile parsing.
+    // 2. Verify JSON profile parsing (v1 legacy array + v2 KawaiiPhysics object).
     const std::string sample = R"({
       "98abec4b79092d2f": [
         {"bone": "Ponytail_Root", "stiffness": 9.0, "damping": 0.26, "gravity": 0.85, "inertia": 1.2, "maxAngle": 55, "stretch": 0},
@@ -33,10 +38,37 @@ int main() {
       ]
     })";
     const auto profiles = jiggle::parseProfilesJson(sample);
-    check(profiles.size() == 2, "parsed 2 physics profiles");
+    check(profiles.size() == 2, "parsed 2 legacy v1 physics profiles");
     check(profiles[0].modelKey == 0x98abec4b79092d2full && profiles[0].bones.size() == 2, "hex model key & 2 bones parsed");
     check(profiles[0].bones[1].stretch > 0.02f && profiles[0].bones[1].boneTag == vh_ext::boneTagOf("SEC_L_Full_Breast"), "stretch & boneTag parsed");
     check(profiles[1].key == "jason" && profiles[1].modelKey == 0, "story slot profile parsed");
+
+    const std::string sampleV2 = R"({
+      "abcdef0123456789": {
+        "version": 2,
+        "bones": [
+          {"bone": "BM_L_Butt", "region": "pelvis", "jointType": "elliptical", "stiffness": 10, "damping": 0.35, "maxAngle": 55, "pitchMin": -10, "pitchMax": 55, "yawMin": -30, "yawMax": 30, "radius": 0.02, "boneLength": 0.20, "restPos": [0.12, -0.82, 0.0], "restDir": [0, -1, 0]},
+          {"bone": "BM_R_Butt", "region": "pelvis", "jointType": "elliptical", "stiffness": 10, "damping": 0.35, "maxAngle": 55, "pitchMin": -10, "pitchMax": 55, "yawMin": -30, "yawMax": 30, "radius": 0.02, "boneLength": 0.20, "restPos": [-0.12, -0.82, 0.0], "restDir": [0, -1, 0]}
+        ],
+        "colliders": [
+          {"name": "Ground Floor", "type": "planar", "bone": "SKEL_ROOT", "offset": [0, -0.98, 0], "axis": [0, 1, 0], "radius": 0.01, "categoryMask": 63},
+          {"name": "Pelvis", "type": "sphere", "bone": "SKEL_Pelvis", "offset": [0, -0.82, 0], "radius": 0.09, "limitOuter": false, "categoryMask": 63}
+        ],
+        "boneConstraints": [
+          {"boneA": "BM_L_Butt", "boneB": "BM_R_Butt", "restLength": 0.24, "compliance": "concrete"}
+        ]
+      }
+    })";
+    const auto profilesV2 = jiggle::parseProfilesJson(sampleV2);
+    check(profilesV2.size() == 1 && profilesV2[0].modelKey == 0xabcdef0123456789ull &&
+              profilesV2[0].bones.size() == 2 && profilesV2[0].colliders.size() == 2 &&
+              profilesV2[0].boneConstraints.size() == 1,
+          "parsed v2 KawaiiPhysics profile with bones, colliders, and XPBD boneConstraints");
+    check(profilesV2[0].bones[0].jointType == jiggle::JointType::Elliptical &&
+              profilesV2[0].colliders[0].type == jiggle::ColliderType::Planar &&
+              profilesV2[0].boneConstraints[0].boneIdxA == 0 && profilesV2[0].boneConstraints[0].boneIdxB == 1 &&
+              profilesV2[0].boneConstraints[0].compliance == jiggle::ComplianceType::Concrete,
+          "v2 parser resolved JointType::Elliptical, ColliderType::Planar, and XPBD bone indices");
 
     // 3. Verify spring reacts to acceleration, clamps to maxAngle, and damps back to rest.
     jiggle::BoneConfig cfg;
@@ -51,7 +83,6 @@ int main() {
 
     jiggle::SpringState st;
     st.step(cfg, 0, 0, 0, 0, 1.0f / 60.0f, 1.0f);
-    // Sudden forward sprint acceleration (+Y)
     float peakRx = 0;
     for (int f = 1; f <= 20; ++f) {
         const float y = 0.015f * float(f * f);
@@ -59,7 +90,6 @@ int main() {
         peakRx = std::max(peakRx, std::fabs(st.rx));
     }
     check(peakRx > 1.0f && peakRx <= 30.01f, "forward acceleration drives spring within maxAngle clamp");
-    // Stop moving and let it settle over 4 seconds
     const float lastY = 0.015f * 400.0f;
     for (int f = 0; f < 240; ++f) st.step(cfg, 0, lastY, 0, 0, 1.0f / 60.0f, 1.0f);
     check(std::fabs(st.rx) < 0.25f && std::fabs(st.wx) < 0.5f, "spring damps back near rest after stopping");
@@ -78,12 +108,10 @@ int main() {
         breastCfg.gravity = 0.2f;
         breastCfg.inertia = 1.2f;
         breastCfg.maxAngle = 22.0f;
-        breastCfg.pitchMin = -5.0f;  // tight inward stop prevents ribcage clipping
+        breastCfg.pitchMin = -5.0f;
         breastCfg.pitchMax = 22.0f;
         jiggle::SpringState bs;
         bs.step(breastCfg, 0, 0, 0, 0, 1.0f / 60.0f, 1.0f);
-        // Forward sprint impulse (+Y) drives pitch negative against inward pitchMin (-5 deg) stop;
-        // backward impulse (-Y) drives pitch positive against pitchMax (+22 deg) stop.
         bool withinClip = true;
         float minRxSeen = 0.0f;
         for (int f = 1; f <= 30; ++f) {
@@ -105,7 +133,6 @@ int main() {
         }
         check(withinMax && maxRxSeen > 10.0f, "asymmetric pitchMax (+22 deg) allows outward bounce while staying strictly bounded");
 
-        // Wind/airflow deflects hair even when stationary, and windScale=0 lets it settle to sleep (0 runtime slots!).
         jiggle::BoneConfig hairCfg;
         hairCfg.boneName = "Ponytail_Root";
         hairCfg.boneTag = vh_ext::boneTagOf(hairCfg.boneName);
@@ -128,7 +155,127 @@ int main() {
         check(hs.sleeping, "stationary settled spring enters sleep state (consumes 0 ViceHook slots)");
     }
 
-    // 6. Verify unlimited JSON parsing (>25 bones with chainParent links) + activity-ranked LOD multiplexing.
+    // 6. KawaiiPhysics Joint Angle Limits (Ball/Cone, Newton-Eberly Elliptical, Hinge, Planar X/Y/Z).
+    {
+        // Elliptical Newton-Eberly projection onto asymmetric boundary (pitchMin=-6, pitchMax=20, yawMin=-12, yawMax=12).
+        float p = 35.0f, y = 25.0f;
+        const bool clamped = jiggle::clampEllipticalAngle(p, y, -6.0f, 20.0f, -12.0f, 12.0f);
+        const float ellipNorm = (p * p) / (20.0f * 20.0f) + (y * y) / (12.0f * 12.0f);
+        check(clamped && std::fabs(ellipNorm - 1.0f) < 1e-3f && p > 0.0f && y > 0.0f,
+              "Newton-Eberly clampEllipticalAngle projects accurately onto positive ellipse boundary");
+
+        float pNeg = -20.0f, yNeg = -15.0f;
+        const bool clampedNeg = jiggle::clampEllipticalAngle(pNeg, yNeg, -6.0f, 20.0f, -12.0f, 12.0f);
+        const float ellipNegNorm = (pNeg * pNeg) / (6.0f * 6.0f) + (yNeg * yNeg) / (12.0f * 12.0f);
+        check(clampedNeg && std::fabs(ellipNegNorm - 1.0f) < 1e-3f && pNeg >= -6.01f,
+              "Newton-Eberly clampEllipticalAngle respects tighter negative quadrant pitchMin=-6");
+
+        // Hinge single-axis lock produces zero out-of-plane yaw/roll drift under diagonal excitation.
+        jiggle::BoneConfig hingeCfg;
+        hingeCfg.boneName = "Skirt_Flap";
+        hingeCfg.jointType = jiggle::JointType::Hinge;
+        hingeCfg.maxAngle = 40.0f;
+        hingeCfg.pitchMin = -10.0f;
+        hingeCfg.pitchMax = 40.0f;
+        jiggle::SpringState hingeSt;
+        hingeSt.step(hingeCfg, 0, 0, 0, 0, 1.0f / 60.0f, 1.0f);
+        for (int f = 1; f <= 20; ++f) {
+            hingeSt.step(hingeCfg, 0.02f * float(f * f), 0.02f * float(f * f), 0, float(f) * 3.0f, 1.0f / 60.0f, 1.0f);
+        }
+        check(std::fabs(hingeSt.ry) < 1e-5f && std::fabs(hingeSt.rz) < 1e-5f &&
+                  hingeSt.rx >= -10.05f && hingeSt.rx <= 40.05f,
+              "JointType::Hinge locks out-of-plane yaw/roll to zero while allowing clamped pitch");
+
+        // PlanarZ lock keeps rz == 0 under lateral acceleration.
+        jiggle::BoneConfig planarCfg = hingeCfg;
+        planarCfg.jointType = jiggle::JointType::PlanarZ;
+        jiggle::SpringState planarSt;
+        planarSt.step(planarCfg, 0, 0, 0, 0, 1.0f / 60.0f, 1.0f);
+        for (int f = 1; f <= 15; ++f) {
+            planarSt.step(planarCfg, 0.03f * float(f * f), 0.01f * float(f * f), 0, 0, 1.0f / 60.0f, 1.0f);
+        }
+        check(std::fabs(planarSt.rz) < 1e-5f, "JointType::PlanarZ locks Z rotation strictly to zero");
+    }
+
+    // 7. KawaiiPhysics Collision Limits (Sphere Inner/Outer, Capsule, Box exterior & interior, Planar floor) + Bone Length.
+    {
+        // Sphere Inner (push-out)
+        jiggle::Vec3 pIn{0.03f, 0.0f, 0.0f};
+        const bool hitInner = jiggle::projectSphereLimit(pIn, 0.02f, {0, 0, 0}, 0.10f, false);
+        check(hitInner && std::fabs(dist3(pIn, {0, 0, 0}) - 0.12f) < 1e-4f,
+              "projectSphereLimit (Inner) pushes bone outside colRadius + boneRadius");
+
+        // Sphere Outer (containment)
+        jiggle::Vec3 pOut{0.30f, 0.0f, 0.0f};
+        const bool hitOuter = jiggle::projectSphereLimit(pOut, 0.02f, {0, 0, 0}, 0.15f, true);
+        check(hitOuter && std::fabs(dist3(pOut, {0, 0, 0}) - 0.13f) < 1e-4f,
+              "projectSphereLimit (Outer) pulls bone inside colRadius - boneRadius");
+
+        // Capsule limit
+        jiggle::Vec3 pCap{0.04f, 0.10f, 0.0f};
+        const bool hitCap = jiggle::projectCapsuleLimit(pCap, 0.02f, {0, 0, 0}, {0, 0.25f, 0}, 0.08f);
+        check(hitCap && std::fabs(pCap.x - 0.10f) < 1e-4f && std::fabs(pCap.y - 0.10f) < 1e-4f,
+              "projectCapsuleLimit pushes bone cleanly off thigh/torso capsule segment");
+
+        // Box limit (interior minimum-penetration-axis push-out + exterior graze)
+        jiggle::Vec3 pBoxIn{0.08f, 0.01f, 0.01f};
+        const bool hitBoxIn = jiggle::projectBoxLimit(pBoxIn, 0.02f, {0, 0, 0}, {0.10f, 0.10f, 0.10f});
+        check(hitBoxIn && std::fabs(pBoxIn.x - 0.12f) < 1e-4f,
+              "projectBoxLimit pushes interior bone out along minimum-penetration face (+X)");
+
+        jiggle::Vec3 pBoxExt{0.11f, 0.0f, 0.0f};
+        const bool hitBoxExt = jiggle::projectBoxLimit(pBoxExt, 0.025f, {0, 0, 0}, {0.10f, 0.10f, 0.10f});
+        check(hitBoxExt && std::fabs(pBoxExt.x - 0.125f) < 1e-4f,
+              "projectBoxLimit resolves exterior sphere-AABB grazing contact");
+
+        // Planar floor limit
+        jiggle::Vec3 pFloor{0.0f, -1.08f, 0.0f};
+        const bool hitFloor = jiggle::projectPlanarLimit(pFloor, 0.03f, {0, -1.0f, 0}, {0, 1, 0});
+        check(hitFloor && std::fabs(pFloor.y - (-0.97f)) < 1e-4f,
+              "projectPlanarLimit prevents hair/skirt tips from sinking below floor plane");
+
+        // Exact bone-length preservation under extreme displacement
+        jiggle::Vec3 wildTip{5.0f, -9.0f, 3.0f};
+        const jiggle::Vec3 root{0.1f, 0.5f, -0.2f};
+        jiggle::enforceBoneLength(wildTip, root, 0.18f);
+        check(std::fabs(dist3(wildTip, root) - 0.18f) < 1e-4f,
+              "enforceBoneLength preserves exact bone length (0.18 m) under extreme impulse");
+    }
+
+    // 8. KawaiiPhysics XPBD Bone-to-Bone Constraint (Concrete rigid vs Fat soft compliance) + full solveProfileConstraints().
+    {
+        jiggle::Vec3 aRig{0.0f, 0.0f, 0.0f}, bRig{0.40f, 0.0f, 0.0f};
+        float lamRig = 0.0f;
+        jiggle::solveXpbdBoneConstraint(aRig, bRig, 0.20f, jiggle::kXpbdCompliance[static_cast<int>(jiggle::ComplianceType::Concrete)], 1.0f / 120.0f, lamRig);
+        const float distConcrete = dist3(aRig, bRig);
+
+        jiggle::Vec3 aFat{0.0f, 0.0f, 0.0f}, bFat{0.40f, 0.0f, 0.0f};
+        float lamFat = 0.0f;
+        jiggle::solveXpbdBoneConstraint(aFat, bFat, 0.20f, jiggle::kXpbdCompliance[static_cast<int>(jiggle::ComplianceType::Fat)], 1.0f / 120.0f, lamFat);
+        const float distFat = dist3(aFat, bFat);
+
+        check(std::fabs(distConcrete - 0.20f) < 1e-3f && distFat > distConcrete + 0.05f && distFat < 0.40f,
+              "XPBD solveXpbdBoneConstraint enforces rigid rest length for Concrete and elastic stretch for Fat");
+
+        // Full profile solve on sampleV2: skirt tips start below Ground Floor (-1.01 < -0.98) and tilted slightly;
+        // solveProfileConstraints lifts both above floor while preserving exact 0.20 m bone length!
+        std::vector<jiggle::SpringState> states(2);
+        states[0].rx = 18.0f;
+        states[0].ry = 8.0f;
+        states[1].rx = 18.0f;
+        states[1].ry = -8.0f;
+        jiggle::Tuning fullTune;
+        fullTune.jointsMode = 2;
+        jiggle::solveProfileConstraints(profilesV2[0], states, 1.0f / 120.0f, fullTune);
+        const float len0 = dist3(states[0].tipPos, profilesV2[0].bones[0].restPos);
+        const float len1 = dist3(states[1].tipPos, profilesV2[0].bones[1].restPos);
+        check(states[0].hasTipPos && states[1].hasTipPos &&
+                  states[0].tipPos.y >= -0.981f && states[1].tipPos.y >= -0.981f &&
+                  std::fabs(len0 - 0.20f) < 1e-3f && std::fabs(len1 - 0.20f) < 1e-3f,
+              "solveProfileConstraints enforces Ground Floor collider and exact bone lengths end-to-end");
+    }
+
+    // 9. Verify unlimited JSON parsing (>25 bones with chainParent links) + activity-ranked LOD multiplexing.
     {
         std::string bigJson = R"({"0123456789abcdef": [)";
         for (int i = 0; i < 32; ++i) {
@@ -149,12 +296,11 @@ int main() {
         check(hasLinkedChain, "chainParent names resolved into flat chainParentIdx indices");
     }
 
-    // 7. Verify bone_budget::Allocator enforces maxSlots, prioritizes Player over distant NPCs,
+    // 10. Verify bone_budget::Allocator enforces maxSlots, prioritizes Player over distant NPCs,
     // and ranks high-amplitude active bones ahead of low-amplitude bones within the same priority tier.
     bone_budget::Allocator alloc;
     alloc.beginFrame();
     for (int i = 1; i <= 70; ++i) {
-        // Higher tag i has higher activityScore (simulating 70 active player bones multiplexed into 56 slots)
         alloc.submit({Ped{1, 0}, i, bone_budget::Priority::PlayerJiggle, 0.0f, float(i), true, 1, 2, 3, false, 0, 0, 0, 1, 1, 1});
     }
     int highScoreHits = 0;
@@ -169,7 +315,6 @@ int main() {
         [&](Ped, int) {});
     check(muxActive == 56 && highScoreHits == 56, "activity-ranked LOD multiplexing picks the 56 highest-amplitude player bones out of 70");
 
-    // Now test Player vs NPC priority & clean eviction.
     alloc.beginFrame();
     for (int i = 1; i <= 40; ++i) {
         alloc.submit({Ped{1, 0}, i, bone_budget::Priority::PlayerJiggle, 0.0f, 10.0f, true, 1, 2, 3, false, 0, 0, 0, 1, 1, 1});
@@ -189,7 +334,6 @@ int main() {
     check(active == 56 && rotSets == 56, "budget caps total overrides at 56");
     check(playerSets == 40, "all 40 player bones preserved ahead of NPCs");
 
-    // Next frame: drop all NPCs, confirm their 16 slots are cleared.
     rotClrs = 0;
     alloc.beginFrame();
     for (int i = 1; i <= 40; ++i) {

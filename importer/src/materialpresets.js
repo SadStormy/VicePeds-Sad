@@ -363,8 +363,8 @@ export function packOrmTexture(THREE, { roughTex = null, metalTex = null, aoTex 
     const ao = aPx ? aPx.data[i] : (isSharedOrm && rPx ? rPx.data[i] : 255);
     let rough = rPx ? rPx.data[i + 1] : defR;
     if (invertRoughness) rough = 255 - rough;
-    // Separate monochrome metallic maps store value in R/G/B; packed ORM stores metallic in B.
-    const metal = mPx ? (isSharedOrm ? mPx.data[i + 2] : mPx.data[i + 2]) : defM;
+    // Packed ORM stores metallic in B; standalone monochrome/red metallic maps store value in R.
+    const metal = mPx ? (isSharedOrm ? mPx.data[i + 2] : mPx.data[i]) : defM;
     out[i] = ao;
     out[i + 1] = rough;
     out[i + 2] = metal;
@@ -451,6 +451,8 @@ export function summarizeCharacterMaterials(materialsObj) {
   const entries = Object.values(materialsObj || {}).filter((v) => v && typeof v === "object");
   let alphaMode = "OPAQUE";
   let minOpacity = 1.0;
+  let blendCount = 0;
+  let blendOpacitySum = 0.0;
   let alphaCutoff = 0.5;
   let sssStrength = 0.0;
   let sssRadius = 0.5;
@@ -458,6 +460,7 @@ export function summarizeCharacterMaterials(materialsObj) {
   let emissiveScale = 0.0;
   let emissiveColor = [1.0, 1.0, 1.0];
   let hasCel = false;
+  let celPriority = -1;
   let celBands = 3;
   let celSmoothness = 0.08;
   let celRim = 0.0;
@@ -467,7 +470,10 @@ export function summarizeCharacterMaterials(materialsObj) {
   for (const m of entries) {
     if (m.alphaMode === "BLEND") {
       alphaMode = "BLEND";
-      minOpacity = Math.min(minOpacity, clamp01(m.opacity, 0.5));
+      const op = clamp01(m.opacity, 0.5);
+      minOpacity = Math.min(minOpacity, op);
+      blendCount++;
+      blendOpacitySum += op;
     } else if (m.alphaMode === "MASK" && alphaMode === "OPAQUE") {
       alphaMode = "MASK";
       alphaCutoff = clamp01(m.alphaCutoff, 0.5);
@@ -483,18 +489,30 @@ export function summarizeCharacterMaterials(materialsObj) {
     }
     if (m.celEnabled) {
       hasCel = true;
-      celBands = m.celBands ?? celBands;
-      celSmoothness = m.celSmoothness ?? celSmoothness;
+      // Pick primary cel profile deterministically (cel_skin > cel_toon > cel_hair > other) instead of last-iteration overwrite.
+      const prio = m.preset === "cel_skin" ? 3 : m.preset === "cel_toon" ? 2 : m.preset === "cel_hair" ? 1 : 0;
+      if (prio > celPriority) {
+        celPriority = prio;
+        celBands = m.celBands ?? celBands;
+        celSmoothness = m.celSmoothness ?? celSmoothness;
+        celShadowTint = clampRgb(m.celShadowTint, celShadowTint);
+      }
       celRim = Math.max(celRim, m.celRim ?? 0.45);
       celOutline = Math.max(celOutline, m.celOutline ?? 0.45);
-      celShadowTint = clampRgb(m.celShadowTint, celShadowTint);
     }
   }
+
+  // Whole-body entity opacity is only reduced when ALL materials on the character are translucent BLEND (e.g. hologram/ghost avatar),
+  // preventing a single glass visor or cornea lens from turning the entire ped semi-transparent in GTA VI.
+  const wholeBodyOpacity = entries.length > 0 && blendCount === entries.length
+    ? (blendOpacitySum / blendCount)
+    : 1.0;
 
   return {
     hasAlpha: alphaMode !== "OPAQUE",
     alphaMode,
     minOpacity: +minOpacity.toFixed(3),
+    wholeBodyOpacity: +wholeBodyOpacity.toFixed(3),
     alphaCutoff: +alphaCutoff.toFixed(3),
     hasSss: sssStrength > 0.02,
     sssStrength: +sssStrength.toFixed(3),

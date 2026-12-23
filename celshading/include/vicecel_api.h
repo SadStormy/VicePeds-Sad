@@ -1,4 +1,4 @@
-// Public C-ABI for ViceCel.asi (Cel Shading, Skin SSS, Emissive & Alpha Core Mod for GTA VI / ViceHook D3D12).
+// Public C-ABI for ViceCel.asi (Cel Shading, Skin SSS, Emissive, Alpha & D3D12 Materials Loader for GTA VI / ViceHook).
 // Exported via: extern "C" __declspec(dllexport) const ViceCelApi* ViceCel_GetApi();
 #pragma once
 
@@ -8,7 +8,8 @@
 extern "C" {
 #endif
 
-#define VICECEL_API_VERSION 1u
+#define VICECEL_API_VERSION_1 1u
+#define VICECEL_API_VERSION 2u
 #define VICECEL_MAX_PED_REGIONS 16
 
 typedef enum ViceCelPreset {
@@ -26,7 +27,7 @@ typedef struct ViceCelConfig {
     int32_t preset;           // ViceCelPreset
     int32_t globalWorldCel;   // 0 = custom ped regions only, 1 = full screen world cel shading
     float celBands;           // 2.0 .. 6.0 stepped lighting bands
-    float celSmoothness;      // 0.01 .. 0.35 transition softness between bands
+    float celSmoothness;      // 0.01 .. 0.45 transition softness between bands
     float celShadowTint[3];   // RGB shadow shift (e.g. cool anime shadow 0.78, 0.74, 0.92)
     float celRimStrength;     // 0.0 .. 1.5 Fresnel/edge anime rim light
     float celRimColor[3];     // RGB rim light color
@@ -37,7 +38,7 @@ typedef struct ViceCelConfig {
     float sssRadius;          // 0.5 .. 4.0 screen-space scatter pixel radius
     float sssTint[3];         // RGB hemoglobin skin scatter tint (default 1.0, 0.36, 0.22)
     float emissiveBoost;      // 0.0 .. 3.0 HDR emissive glow/bloom multiplier
-    float emissiveThreshold;  // 0.55 .. 1.2 luminance threshold for emissive bloom
+    float emissiveThreshold;  // 0.35 .. 1.25 luminance threshold for emissive bloom
     float alphaEdgeSmooth;    // 0.0 .. 1.0 alpha-cutout silhouette edge anti-aliasing
 } ViceCelConfig;
 
@@ -50,12 +51,12 @@ typedef struct ViceCelPedRegion {
     float depthMeters;        // Distance from active camera (used for depth-scaled outline/SSS radius)
     int32_t celEnabled;       // 1 = apply toon cel shading on this ped
     float celBands;           // 2..6
-    float celSmoothness;      // 0.01..0.35
+    float celSmoothness;      // 0.01..0.45
     float celRimStrength;     // 0..1.5
     float outlineStrength;    // 0..1.5
     float celShadowTint[3];   // RGB shadow shift
     float sssStrength;        // 0..1.5 skin subsurface scattering
-    float sssRadius;          // 0..1 normalized radius scale
+    float sssRadius;          // 0..2 normalized radius scale
     float sssTint[3];         // RGB warm skin scatter tint
     float emissiveBoost;      // 0..3.0 emissive glow boost
     float emissiveTint[3];    // RGB emissive tint
@@ -72,9 +73,26 @@ typedef struct ViceCelStatus {
     char lastError[128];      // Empty when healthy, otherwise diagnostic text
 } ViceCelStatus;
 
+// Extended diagnostics for API v2 (D3D12 Materials & Shading Loader telemetry).
+typedef struct ViceCelDiagnostics {
+    uint32_t size;            // sizeof(ViceCelDiagnostics)
+    int32_t presentHooked;
+    int32_t shaderReady;
+    uint32_t dxgiFormat;      // Concrete swapchain DXGI_FORMAT
+    int32_t width;
+    int32_t height;
+    uint64_t framesRendered;
+    int32_t activeRegions;
+    int32_t loadedProfiles;   // Profiles loaded by MaterialLoader
+    int32_t loadedTextures;   // Character mask/emissive textures verified on disk
+    int32_t lutActive;        // 1 if 256x4 Toon Ramp LUT SRV is bound on D3D12 GPU
+    int32_t retryCount;       // Number of D3D12 recovery attempts performed
+    char lastError[128];
+} ViceCelDiagnostics;
+
 typedef struct ViceCelApi {
-    uint32_t apiVersion;      // Must be >= VICECEL_API_VERSION
-    const char* modVersion;   // Semantic version string, e.g. "1.0.0"
+    uint32_t apiVersion;      // >= VICECEL_API_VERSION_1 (2 = includes v2 Materials & Shading Loader hooks)
+    const char* modVersion;   // Semantic version string, e.g. "2.0.0"
     int (*isReady)(void);
     void (*setEnabled)(int enabled);
     int (*getEnabled)(void);
@@ -86,6 +104,10 @@ typedef struct ViceCelApi {
     void (*submitPedRegion)(const ViceCelPedRegion* region);
     void (*endPedFrame)(void);
     void (*getStatus)(ViceCelStatus* outStatus);
+    // ---- API v2 additions (present when apiVersion >= 2) ----
+    int (*reloadMaterials)(void);
+    int (*getMaterialCount)(void);
+    void (*getDiagnostics)(ViceCelDiagnostics* outDiag);
 } ViceCelApi;
 
 typedef const ViceCelApi* (*ViceCelGetApiFn)(void);

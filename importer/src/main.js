@@ -13,7 +13,7 @@ import { rigPanel } from "./rigpanel.js";
 import { texturePanel } from "./texturepanel.js";
 import { isPicture } from "./materials.js";
 import { MATERIAL_PRESETS, resolveMaterialPreset } from "./materialpresets.js";
-import { autoPhysics, PhysicsPreview } from "./physics.js";
+import { autoPhysics, autoBodyColliders, autoBoneConstraints, PhysicsPreview } from "./physics.js";
 import { physicsPanel } from "./physicspanel.js";
 import { autoFaceMap, FacialPreview } from "./facemap.js";
 import { facePanel } from "./facepanel.js";
@@ -32,6 +32,8 @@ const state = {
   map: new Map(),
   placed: new Map(), // joints put in place by hand: slot -> share of the height (placing.js), or null for a guess
   physics: [], // dynamic jiggle bone mappings
+  physicsColliders: [], // KawaiiPhysics body collision limits (sphere/capsule/box/planar)
+  physicsConstraints: [], // KawaiiPhysics XPBD bone-to-bone distance constraints
   physicsPreview: null,
   materials: new Map(), // material key -> PBR preset override
   faceMap: null, // blendshape & facial bone map
@@ -49,7 +51,7 @@ const state = {
   selected: null,
 };
 window.__cs = state; // for debugging from the dev tools
-state.lib = { THREE, fit, autoMap, autoPhysics, autoFaceMap, defaultFirstPersonConfig, TARGETS, bakeMesh, loadFiles, describeSource, EXPORTERS, open: (...a) => openFiles(...a) };
+state.lib = { THREE, fit, autoMap, autoPhysics, autoBodyColliders, autoBoneConstraints, autoFaceMap, defaultFirstPersonConfig, TARGETS, bakeMesh, loadFiles, describeSource, EXPORTERS, open: (...a) => openFiles(...a) };
 
 const viewer = new Viewer($("canvas"));
 viewer.setFloor(state.target.feetY);
@@ -114,7 +116,11 @@ $("target").onchange = () => {
   viewer.setGameSkeleton(state.target);
   if (state.src) {
     list($("checks"), checkSource(state.src, state.target));
-    if (state.src.bones.length) state.physics = autoPhysics(state.src, state.map, state.target);
+    if (state.src.bones.length) {
+      state.physics = autoPhysics(state.src, state.map, state.target);
+      state.physicsColliders = state.physics.length ? autoBodyColliders(state.target) : [];
+      state.physicsConstraints = state.physics.length ? autoBoneConstraints(state.physics, state.src) : [];
+    }
     physicsUI.refresh();
   }
   refit();
@@ -484,10 +490,14 @@ const textures = texturePanel({
   resetMaterials(mode) {
     state.materials.clear();
     if ((mode === "cloth" || mode === "anime") && state.src) {
+      const seen = new Set();
+      let matIdx = 0;
       for (const mesh of state.src.meshes) {
         for (const m of [].concat(mesh.material || [])) {
-          if (!m) continue;
-          const key = m.name || mesh.name;
+          if (!m || seen.has(m)) continue;
+          seen.add(m);
+          const key = m.name || mesh.name || `material_${matIdx}`;
+          matIdx++;
           if (mode === "cloth") {
             const cloth = MATERIAL_PRESETS.cloth;
             state.materials.set(key, { ...cloth, preset: cloth.id });
@@ -540,18 +550,31 @@ const textures = texturePanel({
 });
 state.textures = textures;
 
-// Dynamic jiggle physics bones panel (physicspanel.js).
+// Dynamic jiggle physics bones & KawaiiPhysics joints/constraints panel (physicspanel.js).
 const physicsUI = physicsPanel({
   viewer,
   status,
   source: () => state.src,
   target: () => state.target,
+  fitted: () => state.fitted,
   map: () => state.map,
   entries: () => state.physics,
   setEntries(next) {
     state.physics = next;
     saveExtras();
     showFix();
+    refit(true);
+  },
+  colliders: () => state.physicsColliders,
+  setColliders(next) {
+    state.physicsColliders = next;
+    saveExtras();
+    refit(true);
+  },
+  constraints: () => state.physicsConstraints,
+  setConstraints(next) {
+    state.physicsConstraints = next;
+    saveExtras();
     refit(true);
   },
   shake() {
@@ -699,7 +722,16 @@ function setSource(src, sameLook) {
   if (saved) state.map = saved;
   state.placed = loadPlaced(src);
   if (!sameLook) state.materials = loadSavedMaterials(src);
-  state.physics = src.bones.length ? (loadSavedPhysics(src) ?? autoPhysics(src, state.map, state.target)) : [];
+  const savedPhys = src.bones.length ? loadSavedPhysics(src) : null;
+  if (savedPhys) {
+    state.physics = savedPhys.bones;
+    state.physicsColliders = savedPhys.colliders;
+    state.physicsConstraints = savedPhys.boneConstraints;
+  } else {
+    state.physics = src.bones.length ? autoPhysics(src, state.map, state.target) : [];
+    state.physicsColliders = state.physics.length ? autoBodyColliders(state.target) : [];
+    state.physicsConstraints = state.physics.length ? autoBoneConstraints(state.physics, src) : [];
+  }
   state.faceMap = loadSavedFace(src) ?? autoFaceMap(src);
   state.firstPerson = loadSavedFirstPerson(src) ?? defaultFirstPersonConfig(src);
   state.ik = loadSavedIk(src) ?? defaultIkConfig();
@@ -721,7 +753,12 @@ function saveExtras() {
   if (!state.src) return;
   const suf = extraSuffix(state.src);
   try {
-    localStorage.setItem(`cs-phys:${suf}`, JSON.stringify(state.physics));
+    localStorage.setItem(`cs-phys:${suf}`, JSON.stringify({
+      version: 2,
+      bones: state.physics,
+      colliders: state.physicsColliders,
+      boneConstraints: state.physicsConstraints,
+    }));
     localStorage.setItem(`cs-mat:${suf}`, JSON.stringify([...state.materials.entries()]));
     if (state.faceMap) {
       localStorage.setItem(`cs-face:${suf}`, JSON.stringify({
@@ -748,14 +785,18 @@ function loadSavedPhysics(src) {
     const raw = localStorage.getItem(`cs-phys:${extraSuffix(src)}`);
     if (!raw) return null;
     const byName = new Map(src.info.map((b, i) => [b.name, i]));
-    const arr = JSON.parse(raw);
-    if (!Array.isArray(arr)) return null;
-    return arr
+    const parsed = JSON.parse(raw);
+    const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.bones) ? parsed.bones : null);
+    if (!arr) return null;
+    const bones = arr
       .map((e) => {
         const idx = byName.has(e.sourceName) ? byName.get(e.sourceName) : e.sourceIndex;
         return Number.isInteger(idx) && idx >= 0 && idx < src.bones.length && e.gameBone ? { ...e, sourceIndex: idx } : null;
       })
       .filter(Boolean);
+    const colliders = Array.isArray(parsed?.colliders) ? parsed.colliders : (bones.length ? autoBodyColliders(state.target) : []);
+    const boneConstraints = Array.isArray(parsed?.boneConstraints) ? parsed.boneConstraints : [];
+    return { bones, colliders, boneConstraints };
   } catch {
     return null;
   }
@@ -1106,13 +1147,20 @@ function doFit() {
       height: Number($("heightValue").value),
       placed: state.placed,
       physics: state.physics,
+      physicsColliders: state.physicsColliders,
+      physicsConstraints: state.physicsConstraints,
       materials: state.materials,
       facial: state.faceMap,
       firstPerson: state.firstPerson,
       ik: state.ik,
     });
     state.fitted = fitted;
-    state.physicsPreview = state.physics.length ? new PhysicsPreview(fitted, state.physics) : null;
+    state.physicsPreview = state.physics.length
+      ? new PhysicsPreview(fitted, state.physics, {
+          colliders: state.physicsColliders,
+          boneConstraints: state.physicsConstraints,
+        })
+      : null;
     state.facialPreview.attach(fitted.root, state.faceMap);
     viewer.setFitted(fitted);
     const tall = tallWarning();
@@ -1135,6 +1183,7 @@ function doFit() {
   if (state.fresh || Math.abs(viewer.size.height / before - 1) > 0.02) viewer.frame();
   state.fresh = false;
   showFix();
+  physicsUI.refresh();
   fpUI.refresh();
   updateLabels();
   updateSteps();

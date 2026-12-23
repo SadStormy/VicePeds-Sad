@@ -234,5 +234,59 @@ const baseRgb = new THREE.DataTexture(new Uint8Array([220, 180, 140, 255, 220, 1
 const compAlpha = compositeAlphaIntoBaseColor(THREE, { colourTex: baseRgb, alphaTex: alphaDataTex, alphaFromLuma: false, invertAlpha: false });
 check(compAlpha?.image?.data && compAlpha.image.data[3] === 255 && compAlpha.image.data[7] === 64 && compAlpha.image.data[11] === 0, "compositeAlphaIntoBaseColor merges PNG alphaMap into Base Color RGBA");
 
+// 10. Regression tests for Step 3 fixes:
+// (a) Standalone metallic map reads Red channel (data[i]), NOT Blue channel (data[i+2])!
+const redOnlyMetal = new THREE.DataTexture(new Uint8Array([240, 0, 10, 255, 120, 0, 5, 255, 0, 0, 255, 255, 60, 0, 0, 255]), 2, 2);
+const packedStandaloneMetal = packOrmTexture(THREE, { roughTex: null, metalTex: redOnlyMetal, invertRoughness: false });
+check(
+  packedStandaloneMetal?.image?.data && packedStandaloneMetal.image.data[2] === 240 && packedStandaloneMetal.image.data[6] === 120,
+  "packOrmTexture reads Red channel of standalone metallic map (not Blue channel)",
+);
+
+// (b) wholeBodyOpacity stays 1.0 when only ONE glass/lens part is BLEND, and drops < 1.0 only when ALL parts are BLEND.
+const partialBlendSummary = summarizeCharacterMaterials({
+  Body_Skin: { preset: "cel_skin", alphaMode: "OPAQUE", opacity: 1.0, celEnabled: true, celBands: 3, celRim: 0.55, celOutline: 0.45, subsurface: 0.65 },
+  Glasses_Lens: { preset: "glass", alphaMode: "BLEND", opacity: 0.35, celEnabled: false },
+  Jacket: { preset: "cel_toon", alphaMode: "OPAQUE", opacity: 1.0, celEnabled: true, celBands: 5, celRim: 0.25, celOutline: 0.25 },
+});
+check(
+  partialBlendSummary.wholeBodyOpacity === 1.0 && partialBlendSummary.minOpacity === 0.35,
+  "wholeBodyOpacity stays 1.0 when only a glass sub-part is translucent (prevents ghosting whole ped)",
+);
+check(
+  partialBlendSummary.celBands === 3 && partialBlendSummary.celOutline === 0.45,
+  "summarizeCharacterMaterials deterministically prioritizes cel_skin over cel_toon/cel_hair",
+);
+const ghostSummary = summarizeCharacterMaterials({
+  Ghost_Body: { preset: "glass", alphaMode: "BLEND", opacity: 0.45 },
+});
+check(ghostSummary.wholeBodyOpacity === 0.45, "wholeBodyOpacity drops to 0.45 when all materials are translucent BLEND");
+
+// (c) Auto-guessed presets apply to exported StandardMaterial in fit() even with EMPTY overrides map.
+const autoFitSrc = describeSource({ root: gltf.scene, animations: [], fileName: "auto_mat.glb", name: "auto_mat" });
+const autoFirstMat = [].concat(autoFitSrc.meshes[0].material)[0];
+const origName = autoFirstMat.name;
+autoFirstMat.name = "Anime_Hair_Bangs";
+const autoFitted = fit(autoFitSrc, autoMap(autoFitSrc.info, TARGETS.male), TARGETS.male, { materials: new Map() });
+const autoOutMat = [].concat(autoFitted.meshes[0].material)[0];
+check(
+  autoOutMat.userData?.vpMaterial?.celEnabled === true && autoOutMat.userData?.vpMaterial?.preset === "cel_hair",
+  "fit() applies auto-guessed cel_hair preset onto exported StandardMaterial even with zero manual overrides",
+);
+
+// (d) Unnamed material (name === '') matches material_0 fallback key consistently in fit().
+autoFirstMat.name = "";
+const origMeshName = autoFitSrc.meshes[0].name;
+autoFitSrc.meshes[0].name = "";
+const unnamedOv = new Map([["material_0", { preset: "emissive", emissive: 2.4, celEnabled: true, celBands: 2 }]]);
+const unnamedFitted = fit(autoFitSrc, autoMap(autoFitSrc.info, TARGETS.male), TARGETS.male, { materials: unnamedOv });
+const unnamedOutMat = [].concat(unnamedFitted.meshes[0].material)[0];
+check(
+  Math.abs(unnamedOutMat.emissiveIntensity - 2.4) < 1e-4 && unnamedOutMat.userData?.vpMaterial?.celBands === 2,
+  "fit() resolves unnamed material overrides via deterministic material_0 fallback key",
+);
+autoFirstMat.name = origName;
+autoFitSrc.meshes[0].name = origMeshName;
+
 console.log(bad ? `${bad} failed` : "all good");
 process.exit(bad ? 1 : 0);

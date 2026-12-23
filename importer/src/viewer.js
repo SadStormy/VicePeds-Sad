@@ -92,6 +92,10 @@ export class Viewer {
 
     this.gameLines = null;
     this.fittedLines = null;
+    this.physicsOverlay = null;
+    this._physOverlayItems = [];
+    this._physLinkLines = null;
+    this._physOverlayOpts = { showColliders: false, showLinks: false, selectedColliderId: "" };
     this.showGame = false;
     this.showBones = true;
     this.mode = "both";
@@ -373,6 +377,7 @@ export class Viewer {
 
   setFitted(fitted) {
     this._restoreFpMeshes();
+    this._disposePhysicsOverlay();
     this.fittedHolder.clear();
     this.fitted = fitted;
     if (this.fittedLines) {
@@ -598,6 +603,115 @@ export class Viewer {
       this.ruler.position.x = this.fittedHolder.position.x;
       this.ruler.position.y = this.floorY;
     }
+    if (this.physicsOverlay) {
+      this.physicsOverlay.visible = !this.fpPreview && this.fittedHolder.visible && (this._physOverlayOpts.showColliders || this._physOverlayOpts.showLinks);
+    }
+  }
+
+  _disposePhysicsOverlay() {
+    if (!this.physicsOverlay) return;
+    this.scene.remove(this.physicsOverlay);
+    this.physicsOverlay.traverse((o) => {
+      o.geometry?.dispose?.();
+      if (Array.isArray(o.material)) o.material.forEach((m) => m?.dispose?.());
+      else o.material?.dispose?.();
+    });
+    this.physicsOverlay = null;
+    this._physOverlayItems = [];
+    this._physLinkLines = null;
+  }
+
+  // Draws translucent 3D wireframes for KawaiiPhysics body colliders (cyan spheres/capsules, amber boxes/planes)
+  // and magenta lines for XPBD bone-to-bone constraint links, updated live every animation frame.
+  setPhysicsOverlay(fitted, colliders = [], boneConstraints = [], opts = {}) {
+    this._disposePhysicsOverlay();
+    this._physOverlayOpts = {
+      showColliders: !!opts.showColliders,
+      showLinks: !!opts.showLinks,
+      selectedColliderId: opts.selectedColliderId || "",
+    };
+    if (!fitted?.bones || (!this._physOverlayOpts.showColliders && !this._physOverlayOpts.showLinks)) return;
+
+    fitted.root.updateMatrixWorld(true);
+    const group = (this.physicsOverlay = new THREE.Group());
+    group.renderOrder = 8;
+    this._physOverlayItems = [];
+
+    if (this._physOverlayOpts.showColliders && colliders?.length) {
+      const upY = new THREE.Vector3(0, 1, 0);
+      for (const c of colliders) {
+        const bone = fitted.bones.get(c.bone);
+        if (!bone) continue;
+        const selected = c.id && c.id === this._physOverlayOpts.selectedColliderId;
+        const color = selected
+          ? 0xff7aa2
+          : c.type === "sphere" || c.type === "capsule"
+            ? (c.limitOuter ? 0xffbf8f : 0x7fd8d0)
+            : 0xffbf8f;
+        const mat = new THREE.MeshBasicMaterial({
+          color,
+          wireframe: true,
+          transparent: true,
+          opacity: selected ? 0.85 : 0.42,
+          depthTest: false,
+        });
+        let mesh = null;
+        const radius = Math.max(0.01, Number(c.radius) || 0.08);
+        const len = Math.max(0, Number(c.length) || 0);
+        const axis = new THREE.Vector3(...(c.axis || [0, 1, 0])).normalize();
+        const localAlignQ = new THREE.Quaternion().setFromUnitVectors(upY, axis.lengthSq() > 1e-6 ? axis : upY);
+
+        if (c.type === "sphere") {
+          mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 14, 10), mat);
+        } else if (c.type === "capsule") {
+          mesh = new THREE.Mesh(new THREE.CapsuleGeometry(radius, Math.max(0.01, len), 6, 12), mat);
+        } else if (c.type === "box") {
+          const ex = c.extent || [0.1, 0.1, 0.1];
+          mesh = new THREE.Mesh(new THREE.BoxGeometry(ex[0] * 2, ex[1] * 2, ex[2] * 2), mat);
+          localAlignQ.identity();
+        } else if (c.type === "planar") {
+          const planeGeo = new THREE.PlaneGeometry(0.45, 0.45, 4, 4);
+          planeGeo.rotateX(-Math.PI / 2); // plane normal aligns with +Y before localAlignQ rotates +Y -> axis
+          mesh = new THREE.Mesh(planeGeo, mat);
+        }
+        if (!mesh) {
+          mat.dispose();
+          continue;
+        }
+        mesh.renderOrder = 8;
+        mesh.frustumCulled = false;
+        group.add(mesh);
+        this._physOverlayItems.push({
+          mesh,
+          bone,
+          restWorldQInv: bone.getWorldQuaternion(new THREE.Quaternion()).invert(),
+          offsetVec: new THREE.Vector3(...(c.offset || [0, 0, 0])),
+          localAlignQ,
+        });
+      }
+    }
+
+    if (this._physOverlayOpts.showLinks && boneConstraints?.length) {
+      const pairs = [];
+      for (const l of boneConstraints) {
+        const a = fitted.bones.get(l.boneA);
+        const b = fitted.bones.get(l.boneB);
+        if (a && b) pairs.push([a, b]);
+      }
+      if (pairs.length) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pairs.length * 6), 3));
+        const lines = new THREE.LineSegments(geo, lineMaterial(0xff7aa2, 0.92));
+        lines.renderOrder = 9;
+        lines.frustumCulled = false;
+        lines.userData.pairs = pairs;
+        group.add(lines);
+        this._physLinkLines = lines;
+      }
+    }
+
+    this.scene.add(group);
+    this.layout();
   }
 
   // Marks a bone of the original (an Object3D) and of the fitted model (a game bone name).
@@ -630,6 +744,26 @@ export class Viewer {
         b.getWorldPosition(v).toArray(attr.array, i * 6 + 3);
       });
       attr.needsUpdate = true;
+    }
+    if (this.physicsOverlay && this.physicsOverlay.visible) {
+      const tmpP = new THREE.Vector3();
+      const tmpOff = new THREE.Vector3();
+      const tmpQ = new THREE.Quaternion();
+      for (const item of this._physOverlayItems || []) {
+        item.bone.getWorldPosition(tmpP);
+        item.bone.getWorldQuaternion(tmpQ).multiply(item.restWorldQInv);
+        tmpOff.copy(item.offsetVec).applyQuaternion(tmpQ);
+        item.mesh.position.copy(tmpP).add(tmpOff);
+        item.mesh.quaternion.copy(tmpQ).multiply(item.localAlignQ);
+      }
+      if (this._physLinkLines) {
+        const attr = this._physLinkLines.geometry.attributes.position;
+        this._physLinkLines.userData.pairs.forEach(([a, b], i) => {
+          a.getWorldPosition(tmpP).toArray(attr.array, i * 6);
+          b.getWorldPosition(tmpP).toArray(attr.array, i * 6 + 3);
+        });
+        attr.needsUpdate = true;
+      }
     }
     const o = this.markBone.original;
     this.markOriginal.visible = !!o && this.originalHolder.visible;

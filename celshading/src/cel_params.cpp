@@ -11,6 +11,8 @@ namespace vicecel {
 
 namespace {
 
+constexpr float kPi = 3.14159265358979323846f;
+
 float clampf(float v, float lo, float hi) { return std::max(lo, std::min(hi, v)); }
 
 void skipWs(const std::string& s, size_t& i) {
@@ -123,6 +125,23 @@ int parseAlphaMode(const std::string& m) {
 }
 
 }  // namespace
+
+ColorSpaceMode classifyDxgiColorSpace(uint32_t dxgiFormat) {
+    // Numeric DXGI_FORMAT constants (portable without <dxgiformat.h>):
+    //   10 = R16G16B16A16_FLOAT, 24 = R10G10B10A2_UNORM,
+    //   29 = R8G8B8A8_UNORM_SRGB, 91 = B8G8R8A8_UNORM_SRGB.
+    switch (dxgiFormat) {
+    case 10u:
+        return ColorSpaceMode::ScRgb;
+    case 24u:
+        return ColorSpaceMode::Hdr10Pq;
+    case 29u:
+    case 91u:
+        return ColorSpaceMode::Linear;
+    default:
+        return ColorSpaceMode::Srgb;
+    }
+}
 
 ViceCelConfig defaultConfig(ViceCelPreset preset) {
     ViceCelConfig c{};
@@ -246,8 +265,9 @@ void sanitizeConfig(ViceCelConfig& c) {
     }
 }
 
-std::string serializeIni(const ViceCelConfig& cfg) {
-    char buf[1024];
+std::string serializeIni(const ViceCelConfig& cfg, const HotkeyConfig* hotkey) {
+    const HotkeyConfig hk = hotkey ? *hotkey : HotkeyConfig{};
+    char buf[1280];
     std::snprintf(
         buf, sizeof(buf),
         "[ViceCel]\n"
@@ -263,17 +283,21 @@ std::string serializeIni(const ViceCelConfig& cfg) {
         "sss_radius=%.3f\n"
         "emissive_boost=%.3f\n"
         "emissive_threshold=%.3f\n"
-        "alpha_edge_smooth=%.3f\n",
+        "alpha_edge_smooth=%.3f\n"
+        "hotkey_vk=%u\n"
+        "hotkey_ctrl=%d\n",
         cfg.enabled, cfg.preset, cfg.globalWorldCel,
         cfg.celBands, cfg.celSmoothness, cfg.celRimStrength,
         cfg.outlineStrength, cfg.outlineThreshold,
         cfg.sssStrength, cfg.sssRadius,
-        cfg.emissiveBoost, cfg.emissiveThreshold, cfg.alphaEdgeSmooth);
+        cfg.emissiveBoost, cfg.emissiveThreshold, cfg.alphaEdgeSmooth,
+        static_cast<unsigned>(hk.vk), hk.requireCtrl ? 1 : 0);
     return std::string(buf);
 }
 
-ViceCelConfig parseIni(const std::string& text) {
+ViceCelConfig parseIni(const std::string& text, HotkeyConfig* outHotkey) {
     ViceCelConfig cfg = defaultConfig(VICECEL_PRESET_CUSTOM_PEDS);
+    HotkeyConfig hk{};
     std::istringstream ss(text);
     std::string line;
     bool presetApplied = false;
@@ -303,8 +327,11 @@ ViceCelConfig parseIni(const std::string& text) {
         else if (key == "emissive_boost") cfg.emissiveBoost = f;
         else if (key == "emissive_threshold") cfg.emissiveThreshold = f;
         else if (key == "alpha_edge_smooth") cfg.alphaEdgeSmooth = f;
+        else if (key == "hotkey_vk" && n >= 0 && n <= 255) hk.vk = static_cast<uint32_t>(n);
+        else if (key == "hotkey_ctrl") hk.requireCtrl = (n != 0);
     }
     sanitizeConfig(cfg);
+    if (outHotkey) *outHotkey = hk;
     return cfg;
 }
 
@@ -363,7 +390,11 @@ std::vector<MaterialProfile> parseMaterialsJson(const std::string& s) {
                 else if (field == "celShadowTint" && readFloat3(s, i, mp.celShadowTint)) {
                 } else if (field == "alphaMode" && readString(s, i, sv)) mp.alphaMode = parseAlphaMode(sv);
                 else if (field == "minOpacity" && readNumber(s, i, fv)) mp.minOpacity = clampf(fv, 0.05f, 1.0f);
+                else if (field == "wholeBodyOpacity" && readNumber(s, i, fv)) mp.wholeBodyOpacity = clampf(fv, 0.05f, 1.0f);
                 else if (field == "alphaCutoff" && readNumber(s, i, fv)) mp.alphaCutoff = clampf(fv, 0.05f, 0.95f);
+                else if (field == "maskPath" && readString(s, i, sv)) mp.maskPath = std::move(sv);
+                else if (field == "emissivePath" && readString(s, i, sv)) mp.emissivePath = std::move(sv);
+                else if (field == "rampPath" && readString(s, i, sv)) mp.rampPath = std::move(sv);
                 else skipValue(s, i);
 
                 skipWs(s, i);
@@ -421,12 +452,72 @@ bool buildPedRegion(
     return true;
 }
 
+bool buildPartialPedRegion(
+    const MaterialProfile& profile,
+    bool hasHead, float headU, float headV,
+    bool hasTorso, float torsoU, float torsoV,
+    bool hasFeet, float feetU, float feetV,
+    float depthMeters,
+    float charHeightMeters,
+    float fovDeg,
+    ViceCelPedRegion& outRegion) {
+    if (!hasHead && !hasTorso && !hasFeet) return false;
+    const float dist = std::max(0.45f, depthMeters);
+    const float heightM = clampf(charHeightMeters > 0.25f ? charHeightMeters : 1.82f, 0.35f, 12.0f);
+    const float fovRad = clampf(fovDeg, 25.0f, 110.0f) * (kPi / 180.0f);
+    const float projSpanV = clampf(heightM / std::max(0.15f, 2.0f * dist * std::tan(fovRad * 0.5f)), 0.05f, 1.45f);
+
+    float estHeadU = headU, estHeadV = headV;
+    float estFeetU = feetU, estFeetV = feetV;
+
+    if (hasHead && hasFeet) {
+        // Full ped is visible: use exact bone projections.
+    } else if (hasHead && hasTorso) {
+        // Over-the-shoulder / aiming / vehicle: feet are below screen edge.
+        const float upperSpan = std::max(projSpanV * 0.38f, std::fabs(torsoV - headV));
+        estFeetU = torsoU;
+        estFeetV = headV + std::max(projSpanV, upperSpan * 2.15f);
+    } else if (hasHead) {
+        estFeetU = headU;
+        estFeetV = headV + projSpanV;
+    } else if (hasTorso && hasFeet) {
+        const float lowerSpan = std::max(projSpanV * 0.45f, std::fabs(feetV - torsoV));
+        estHeadU = torsoU;
+        estHeadV = feetV - std::max(projSpanV, lowerSpan * 2.0f);
+    } else if (hasTorso) {
+        estHeadU = torsoU;
+        estHeadV = torsoV - projSpanV * 0.48f;
+        estFeetU = torsoU;
+        estFeetV = torsoV + projSpanV * 0.52f;
+    } else {
+        // Only feet visible.
+        estHeadU = feetU;
+        estHeadV = feetV - projSpanV;
+    }
+
+    return buildPedRegion(profile, estHeadU, estHeadV, estFeetU, estFeetV, dist, outRegion);
+}
+
 ConstantsGPU packConstants(
     const ViceCelConfig& rawCfg,
     const std::vector<ViceCelPedRegion>& regions,
     int width,
     int height,
     bool isLinearTarget) {
+    return packConstantsEx(
+        rawCfg, regions, width, height,
+        isLinearTarget ? ColorSpaceMode::Linear : ColorSpaceMode::Srgb,
+        false, 0.0f);
+}
+
+ConstantsGPU packConstantsEx(
+    const ViceCelConfig& rawCfg,
+    const std::vector<ViceCelPedRegion>& regions,
+    int width,
+    int height,
+    ColorSpaceMode colorSpace,
+    bool useToonRampLut,
+    float timeSec) {
     ViceCelConfig c = rawCfg;
     sanitizeConfig(c);
 
@@ -442,7 +533,7 @@ ConstantsGPU packConstants(
     gpu.globalFlags[0] = c.enabled ? 1.0f : 0.0f;
     gpu.globalFlags[1] = c.globalWorldCel ? 1.0f : 0.0f;
     gpu.globalFlags[2] = static_cast<float>(n);
-    gpu.globalFlags[3] = isLinearTarget ? 1.0f : 0.0f;
+    gpu.globalFlags[3] = static_cast<float>(static_cast<int>(colorSpace));
 
     gpu.celParams[0] = c.celBands;
     gpu.celParams[1] = c.celSmoothness;
@@ -471,8 +562,8 @@ ConstantsGPU packConstants(
 
     gpu.extra[0] = c.emissiveThreshold;
     gpu.extra[1] = c.alphaEdgeSmooth;
-    gpu.extra[2] = 0.0f;
-    gpu.extra[3] = 0.0f;
+    gpu.extra[2] = useToonRampLut ? 1.0f : 0.0f;
+    gpu.extra[3] = timeSec;
 
     for (int i = 0; i < n; ++i) {
         const ViceCelPedRegion& r = regions[static_cast<size_t>(i)];
@@ -515,7 +606,7 @@ bool verifyCoreApi(const ViceCelApi* api, std::string* reason) {
         if (reason) *reason = "ViceCel.asi (Cel Shading Core mod) is missing. Install ViceCel.asi in mods\\ before launching GTA VI.";
         return false;
     }
-    if (api->apiVersion < VICECEL_API_VERSION) {
+    if (api->apiVersion < VICECEL_API_VERSION_1) {
         if (reason) *reason = "ViceCel.asi is outdated (API version mismatch). Update ViceCel.asi before launching GTA VI.";
         return false;
     }

@@ -17,7 +17,7 @@ README = """VicePeds {v}: the mod (with required ViceCel Core mod)
        https://github.com/0x000NULL/vicehook/releases
    IMPORTANT: VicePeds REQUIRES ViceCel.asi (Cel Shading / Skin SSS / Emissive / Alpha Core mod)
    to be installed in mods\\ BEFORE launching GTA VI (included in this package).
-3. Start the game and press F3 (F4 cycles Cel Shading presets anytime).
+3. Start the game and press F3 (Ctrl+F11 cycles Cel Shading presets anytime).
 
 Characters (.character files) go into mods\\Custom Characters. The VicePeds Importer makes them.
 """.replace("{v}", VERSION)

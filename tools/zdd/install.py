@@ -154,18 +154,26 @@ def summarize_materials(info):
     emissive_scale = 0.0
     emissive_color = [1.0, 1.0, 1.0]
     has_cel = False
+    cel_prio = -1
     cel_bands = 3.0
     cel_smooth = 0.08
     cel_rim = 0.0
     cel_outline = 0.0
     cel_shadow = [0.80, 0.76, 0.92]
+    blend_count = 0
+    blend_sum = 0.0
+    total_mats = 0
     for v in mats.values():
         if not isinstance(v, dict):
             continue
+        total_mats += 1
         am = str(v.get("alphaMode") or "OPAQUE").upper()
         if am == "BLEND":
             alpha_mode = "BLEND"
-            min_opacity = min(min_opacity, float(v.get("opacity", 0.5)))
+            op = float(v.get("opacity", 0.5))
+            min_opacity = min(min_opacity, op)
+            blend_count += 1
+            blend_sum += op
         elif am == "MASK" and alpha_mode == "OPAQUE":
             alpha_mode = "MASK"
             alpha_cutoff = float(v.get("alphaCutoff", 0.5))
@@ -182,16 +190,22 @@ def summarize_materials(info):
                 emissive_color = [round(float(x), 3) for x in v["emissiveColor"][:3]]
         if v.get("celEnabled"):
             has_cel = True
-            cel_bands = float(v.get("celBands", cel_bands))
-            cel_smooth = float(v.get("celSmoothness", cel_smooth))
+            preset_id = str(v.get("preset") or "")
+            prio = 3 if preset_id == "cel_skin" else 2 if preset_id == "cel_toon" else 1 if preset_id == "cel_hair" else 0
+            if prio > cel_prio:
+                cel_prio = prio
+                cel_bands = float(v.get("celBands", cel_bands))
+                cel_smooth = float(v.get("celSmoothness", cel_smooth))
+                if isinstance(v.get("celShadowTint"), list) and len(v["celShadowTint"]) >= 3:
+                    cel_shadow = [round(float(x), 3) for x in v["celShadowTint"][:3]]
             cel_rim = max(cel_rim, float(v.get("celRim", 0.45)))
             cel_outline = max(cel_outline, float(v.get("celOutline", 0.45)))
-            if isinstance(v.get("celShadowTint"), list) and len(v["celShadowTint"]) >= 3:
-                cel_shadow = [round(float(x), 3) for x in v["celShadowTint"][:3]]
+    whole_body_opacity = (blend_sum / blend_count) if (total_mats > 0 and blend_count == total_mats) else 1.0
     return {
         "hasAlpha": alpha_mode != "OPAQUE",
         "alphaMode": alpha_mode,
         "minOpacity": round(min_opacity, 3),
+        "wholeBodyOpacity": round(whole_body_opacity, 3),
         "alphaCutoff": round(alpha_cutoff, 3),
         "hasSss": sss_strength > 0.02,
         "sssStrength": round(sss_strength, 3),
@@ -227,7 +241,13 @@ def write_runtime_profiles(entry):
         if info.get("facial"):
             face[t] = info["facial"]
         if info.get("materials"):
-            mats[t] = summarize_materials(info)
+            rec = summarize_materials(info)
+            mods_root = os.path.dirname(RPF)
+            if os.path.isfile(os.path.join(mods_root, "VicePeds.materials", f"{t}_mask.png")):
+                rec["maskPath"] = f"VicePeds.materials\\{t}_mask.png"
+            if os.path.isfile(os.path.join(mods_root, "VicePeds.materials", f"{t}_emissive.png")):
+                rec["emissivePath"] = f"VicePeds.materials\\{t}_emissive.png"
+            mats[t] = rec
         if info.get("firstPerson"):
             fp_rec = dict(info["firstPerson"])
             if info.get("ik"):
@@ -507,7 +527,8 @@ def place_mod_loader(mods=None):
     """Without vicerpf_mods.dll in VODKA's mods folder the game never sees mods\\rpf. One that is there stays, unless it is an
     older one, which can't open rebuilt files when VODKA is on drive G: (every one before 1.0.1, another mod's too).
     Also deploys required ViceCel.asi (Cel Shading Core mod) beside it."""
-    place_vicecel_core(mods)
+    if not place_vicecel_core(mods):
+        print("warning: ViceCel.asi could not be deployed to mods folder; install ViceCel.asi before launching GTA VI", file=sys.stderr)
     to = os.path.join(mods or os.path.dirname(RPF), os.path.basename(MOD_LOADER))
     if not os.path.isfile(MOD_LOADER):
         return os.path.exists(to)
@@ -733,7 +754,20 @@ def build_and_place(plan):
             atlas = os.path.join(BUILD, "atlas_" + t)
             region = "full" if len(order) == 1 else "top" if t == "jason" else "bottom"
             say(step="textures", text=f"Combining the textures ({WHO[t]})")
-            tool([os.path.join(HERE, "atlas.py"), os.path.abspath(glb), atlas, "--region", region])
+            atlas_args = [os.path.join(HERE, "atlas.py"), os.path.abspath(glb), atlas, "--region", region]
+            if info.get("facial", {}).get("keepMouth"):
+                atlas_args += ["--skip", "eyelash"]
+            tool(atlas_args)
+            # Deploy story-slot material_mask.png and emissive.png alongside VicePeds.materials.json for ViceCel MaterialLoader.
+            story_mats_dir = os.path.join(os.path.dirname(RPF), "VicePeds.materials")
+            for src_name, suffix in (("material_mask.png", "mask.png"), ("emissive.png", "emissive.png")):
+                src_p = os.path.join(atlas, src_name)
+                if os.path.isfile(src_p):
+                    try:
+                        os.makedirs(story_mats_dir, exist_ok=True)
+                        shutil.copyfile(src_p, os.path.join(story_mats_dir, f"{t}_{suffix}"))
+                    except OSError:
+                        pass
             say(step="model", text=f"Building the game's model files ({WHO[t]})")
             tool([os.path.join(HERE, "build.py"), "--textures", atlas, "--target", t, "--into", "jeans", "--game", GAME,
                   "--mod", mod, "--vicerpf", VICERPF, *(["--own-skeleton"] if meta.get("own") else []),
@@ -743,12 +777,12 @@ def build_and_place(plan):
             from PIL import Image
             import wardrobe
             store = at(mod, STORE)
-            for picture, key in (("colour.png", wardrobe.COLOUR), ("normal.png", wardrobe.NORMAL)):
+            for picture, key, img_mode in (("colour.png", wardrobe.COLOUR, "RGBA"), ("normal.png", wardrobe.NORMAL, "RGB")):
                 with Image.open(os.path.join(BUILD, "atlas_jason", picture)) as top, \
                         Image.open(os.path.join(BUILD, "atlas_lucia", picture)) as bottom:
-                    both = top.convert("RGB")
+                    both = top.convert(img_mode)
                     half = both.height // 2
-                    both.paste(bottom.convert("RGB").crop((0, half, both.width, both.height)), (0, half))
+                    both.paste(bottom.convert(img_mode).crop((0, half, both.width, both.height)), (0, half))
                     both.save(os.path.join(store, key + ".png"))
         said = vicerpf(["mod", "check", GAME, mod]).decode(errors="replace")
         if not re.search(r"\b0 errors, 0 warnings", said):

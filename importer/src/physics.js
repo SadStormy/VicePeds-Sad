@@ -1,7 +1,9 @@
 // Dynamic bone (jiggle) physics: unlimited auto-detection (VRM SpringBone + name heuristics),
 // expanded 140+ GTA VI secondary physics bone pool (+ any unused non-primary skeleton bone),
-// parent-chain hierarchy, asymmetric anti-clipping limits, wind/airflow drag, L<->R mirroring,
-// and a live 3D analytically damped spring-pendulum preview matching plugin/src/jiggle.cpp.
+// parent-chain hierarchy, KawaiiPhysics-inspired Joints & Constraints (Ball/Cone, Per-Axis Elliptical
+// Newton-Eberly, Hinge, Planar X/Y/Z; Sphere Inner/Outer, Capsule, Box, Planar + Ground colliders;
+// XPBD Bone-to-Bone Constraints), wind/airflow drag, L<->R mirroring, and a live 3D Verlet + XPBD
+// preview matching plugin/src/jiggle.cpp.
 import * as THREE from "three";
 import { rest } from "./skeleton.js";
 
@@ -10,6 +12,68 @@ import { rest } from "./skeleton.js";
 export const RUNTIME_ACTIVE_SLOT_BUDGET = 56;
 // Kept as Infinity for backward compatibility with any external code checking MAX_PHYSICS_BONES.
 export const MAX_PHYSICS_BONES = Number.POSITIVE_INFINITY;
+
+// Region bitmask constants for selective collider filtering (e.g., Ribcage Plane only blocks chest bones).
+export const REGION_MASK = {
+  chest: 1 << 0,
+  head: 1 << 1,
+  pelvis: 1 << 2,
+  torso: 1 << 3,
+  arm: 1 << 4,
+  leg: 1 << 5,
+  all: 0x3f,
+};
+
+export function regionBit(region) {
+  return REGION_MASK[region] || REGION_MASK.torso;
+}
+
+// Joint angle constraint types matching plugin/src/jiggle.h JointType.
+export const JOINT_TYPES = {
+  ball: { id: "ball", label: "Ball / Cone (3D)" },
+  elliptical: { id: "elliptical", label: "Elliptical (Per-Axis)" },
+  hinge: { id: "hinge", label: "Hinge (Single Axis)" },
+  planar_x: { id: "planar_x", label: "Planar Lock X" },
+  planar_y: { id: "planar_y", label: "Planar Lock Y" },
+  planar_z: { id: "planar_z", label: "Planar Lock Z" },
+};
+
+// Collision volume types matching KawaiiPhysics Spherical / Capsule / Box / Planar limits.
+export const COLLIDER_TYPES = {
+  sphere: { id: "sphere", label: "Sphere" },
+  capsule: { id: "capsule", label: "Capsule" },
+  box: { id: "box", label: "Box (AABB)" },
+  planar: { id: "planar", label: "Planar (Half-Space)" },
+};
+
+// Exact KawaiiPhysics XPBD compliance table (AnimNode_KawaiiPhysics.cpp, Macklin et al. 2016).
+export const XPBD_COMPLIANCE = {
+  concrete: { id: "concrete", label: "Concrete (Rigid)", value: 4e-11 },
+  wood: { id: "wood", label: "Wood (Stiff)", value: 1.6e-10 },
+  leather: { id: "leather", label: "Leather (Skirt / Coat)", value: 1e-9 },
+  tendon: { id: "tendon", label: "Tendon (Elastic)", value: 2e-9 },
+  rubber: { id: "rubber", label: "Rubber (Soft Cloth)", value: 1e-7 },
+  muscle: { id: "muscle", label: "Muscle (Soft Tissue)", value: 2e-5 },
+  fat: { id: "fat", label: "Fat (Very Soft)", value: 1e-4 },
+};
+
+export const COLLIDER_DRIVING_BONES = [
+  "SKEL_Head",
+  "SKEL_Neck_1",
+  "SKEL_Spine3",
+  "SKEL_Spine2",
+  "SKEL_Spine1",
+  "SKEL_Pelvis",
+  "SKEL_L_Thigh",
+  "SKEL_R_Thigh",
+  "SKEL_L_Calf",
+  "SKEL_R_Calf",
+  "SKEL_L_UpperArm",
+  "SKEL_R_UpperArm",
+  "SKEL_L_Forearm",
+  "SKEL_R_Forearm",
+  "SKEL_ROOT",
+];
 
 export const PHYSICS_PRESETS = {
   soft_tissue: {
@@ -23,9 +87,15 @@ export const PHYSICS_PRESETS = {
     maxAngle: 18,
     pitchMin: -6,   // prevents inward ribcage/torso clipping
     pitchMax: 20,
+    yawMin: -12,
+    yawMax: 12,
     yawScale: 0.55,
     rollScale: 0.75,
     stretch: 0.022,
+    jointType: "elliptical",
+    radius: 0.045,
+    worldDampingLoc: 0.80,
+    worldDampingRot: 0.80,
   },
   hair_soft: {
     id: "hair_soft",
@@ -38,9 +108,15 @@ export const PHYSICS_PRESETS = {
     maxAngle: 38,
     pitchMin: -28,
     pitchMax: 40,
+    yawMin: -28,
+    yawMax: 28,
     yawScale: 0.70,
     rollScale: 1.0,
     stretch: 0,
+    jointType: "ball",
+    radius: 0.025,
+    worldDampingLoc: 0.82,
+    worldDampingRot: 0.82,
   },
   ponytail: {
     id: "ponytail",
@@ -53,9 +129,15 @@ export const PHYSICS_PRESETS = {
     maxAngle: 55,
     pitchMin: -32,
     pitchMax: 58,
+    yawMin: -42,
+    yawMax: 42,
     yawScale: 0.75,
     rollScale: 1.0,
     stretch: 0,
+    jointType: "ball",
+    radius: 0.032,
+    worldDampingLoc: 0.85,
+    worldDampingRot: 0.85,
   },
   cloth: {
     id: "cloth",
@@ -68,9 +150,15 @@ export const PHYSICS_PRESETS = {
     maxAngle: 42,
     pitchMin: -10,  // soft inward stop prevents skirt clipping into thighs
     pitchMax: 46,
+    yawMin: -28,
+    yawMax: 28,
     yawScale: 0.65,
     rollScale: 0.90,
     stretch: 0,
+    jointType: "elliptical",
+    radius: 0.030,
+    worldDampingLoc: 0.82,
+    worldDampingRot: 0.82,
   },
   accessory: {
     id: "accessory",
@@ -83,9 +171,15 @@ export const PHYSICS_PRESETS = {
     maxAngle: 35,
     pitchMin: -35,
     pitchMax: 35,
+    yawMin: -25,
+    yawMax: 25,
     yawScale: 0.70,
     rollScale: 1.0,
     stretch: 0,
+    jointType: "ball",
+    radius: 0.020,
+    worldDampingLoc: 0.80,
+    worldDampingRot: 0.80,
   },
 };
 
@@ -367,12 +461,14 @@ function ancestorRegion(src, boneIdx, map) {
 export function makePhysicsEntry(sourceIndex, sourceName, gameBone, region, presetId, overrides = {}) {
   const p = PHYSICS_PRESETS[presetId] || PHYSICS_PRESETS.accessory;
   const maxAngle = overrides.maxAngle ?? p.maxAngle;
+  const yawDefault = Math.round(maxAngle * (p.yawScale ?? 0.65));
   return {
     sourceIndex,
     sourceName,
     gameBone,
     region: region || "torso",
     preset: p.id,
+    jointType: JOINT_TYPES[overrides.jointType] ? overrides.jointType : (p.jointType || "ball"),
     stiffness: overrides.stiffness ?? p.stiffness,
     damping: overrides.damping ?? p.damping,
     gravity: overrides.gravity ?? p.gravity,
@@ -381,9 +477,16 @@ export function makePhysicsEntry(sourceIndex, sourceName, gameBone, region, pres
     maxAngle,
     pitchMin: overrides.pitchMin ?? p.pitchMin ?? -maxAngle,
     pitchMax: overrides.pitchMax ?? p.pitchMax ?? maxAngle,
+    yawMin: overrides.yawMin ?? p.yawMin ?? -yawDefault,
+    yawMax: overrides.yawMax ?? p.yawMax ?? yawDefault,
     yawScale: overrides.yawScale ?? p.yawScale ?? 0.65,
     rollScale: overrides.rollScale ?? p.rollScale ?? 1.0,
     stretch: overrides.stretch ?? p.stretch ?? 0,
+    radius: overrides.radius ?? p.radius ?? 0.025,
+    boneLength: overrides.boneLength ?? 0,
+    worldDampingLoc: overrides.worldDampingLoc ?? p.worldDampingLoc ?? 0.80,
+    worldDampingRot: overrides.worldDampingRot ?? p.worldDampingRot ?? 0.80,
+    collideMask: overrides.collideMask ?? REGION_MASK.all,
     chainParent: overrides.chainParent || "",
     chainDepth: overrides.chainDepth ?? 0,
   };
@@ -441,6 +544,7 @@ export function mirrorPhysicsEntry(entries, idx) {
   const next = entries.map((e, i) => (i === otherIdx ? {
     ...e,
     preset: cur.preset,
+    jointType: cur.jointType || "ball",
     stiffness: cur.stiffness,
     damping: cur.damping,
     gravity: cur.gravity,
@@ -449,9 +553,14 @@ export function mirrorPhysicsEntry(entries, idx) {
     maxAngle: cur.maxAngle,
     pitchMin: cur.pitchMin,
     pitchMax: cur.pitchMax,
+    yawMin: Number.isFinite(cur.yawMax) ? -cur.yawMax : e.yawMin,
+    yawMax: Number.isFinite(cur.yawMin) ? -cur.yawMin : e.yawMax,
     yawScale: cur.yawScale,
     rollScale: cur.rollScale,
     stretch: cur.stretch,
+    radius: cur.radius,
+    worldDampingLoc: cur.worldDampingLoc,
+    worldDampingRot: cur.worldDampingRot,
   } : e));
   return { entries: next, mirroredIndex: otherIdx };
 }
@@ -500,7 +609,14 @@ export function autoPhysics(src, boneMap, target) {
     const stiffness = THREE.MathUtils.clamp(rawStiff, 4, 48);
     const damping = THREE.MathUtils.clamp(sb.damping ?? sb.dragForce ?? 0.35, 0.1, 0.9);
     const gravity = THREE.MathUtils.clamp(sb.gravity ?? sb.gravityPower ?? 0.5, 0, 1.5);
-    addEntry(idx, region, preset, { fromVrm: true, stiffness: +stiffness.toFixed(1), damping: +damping.toFixed(2), gravity: +gravity.toFixed(2) });
+    const radius = Number.isFinite(sb.hitRadius) ? THREE.MathUtils.clamp(sb.hitRadius, 0.005, 0.15) : undefined;
+    addEntry(idx, region, preset, {
+      fromVrm: true,
+      stiffness: +stiffness.toFixed(1),
+      damping: +damping.toFixed(2),
+      gravity: +gravity.toFixed(2),
+      ...(radius !== undefined ? { radius: +radius.toFixed(3) } : {}),
+    });
   }
 
   // 2. Name heuristics on all remaining unmapped bones (parents first by depth, no artificial cap).
@@ -516,17 +632,240 @@ export function autoPhysics(src, boneMap, target) {
   return linkPhysicsChains(src, out);
 }
 
-// Sanitizes ALL physics entries (unlimited) for GLB export & C++ runtime consumption.
-export function serializePhysics(entries) {
-  return (entries || [])
+// Creates a single collider descriptor with sane defaults.
+export function makeBodyCollider(overrides = {}) {
+  const type = COLLIDER_TYPES[overrides.type] ? overrides.type : "sphere";
+  return {
+    id: overrides.id || `col_${Math.random().toString(36).slice(2, 8)}`,
+    name: overrides.name || `${COLLIDER_TYPES[type].label} collider`,
+    type,
+    bone: overrides.bone || "SKEL_Spine3",
+    offset: Array.isArray(overrides.offset) && overrides.offset.length === 3 ? overrides.offset.map((v) => +Number(v || 0).toFixed(4)) : [0, 0, 0],
+    axis: Array.isArray(overrides.axis) && overrides.axis.length === 3 ? overrides.axis.map((v) => +Number(v || 0).toFixed(4)) : [0, 1, 0],
+    radius: Number.isFinite(Number(overrides.radius)) ? +THREE.MathUtils.clamp(Number(overrides.radius), 0.005, 0.8).toFixed(4) : 0.10,
+    length: Number.isFinite(Number(overrides.length)) ? +THREE.MathUtils.clamp(Number(overrides.length), 0, 1.5).toFixed(4) : (type === "capsule" ? 0.20 : 0),
+    extent: Array.isArray(overrides.extent) && overrides.extent.length === 3 ? overrides.extent.map((v) => +THREE.MathUtils.clamp(Number(v || 0.08), 0.01, 0.8).toFixed(4)) : [0.10, 0.10, 0.10],
+    limitOuter: !!overrides.limitOuter,
+    categoryMask: Number.isInteger(overrides.categoryMask) ? overrides.categoryMask : REGION_MASK.all,
+  };
+}
+
+// Generates anatomically calibrated GTA VI body colliders from TARGET (and optionally FITTED proportions).
+// Offsets and axes are in ped-local rest frame relative to the driving bone's world origin so they
+// remain intuitive across both male/female GTA VI skeletons and follow live animation cleanly.
+export function autoBodyColliders(target, fitted = null) {
+  if (!target) return [];
+  const R = rest(target);
+  const s = fitted?.height && target.height ? THREE.MathUtils.clamp(fitted.height / target.height, 0.35, 3.0) : 1.0;
+
+  const bonePos = (name) => {
+    if (fitted?.bones?.has(name)) {
+      const b = fitted.bones.get(name);
+      b.updateWorldMatrix(true, false);
+      return b.getWorldPosition(new THREE.Vector3()).sub(fitted.root?.parent?.position || new THREE.Vector3());
+    }
+    const idx = R.index.get(name);
+    return idx !== undefined ? R.pos[idx].clone() : null;
+  };
+  const hasBone = (name) => (fitted?.bones ? fitted.bones.has(name) : R.index.has(name));
+
+  const out = [];
+  const addCapsuleBetween = (id, name, boneA, boneB, radius, lenFactor = 0.82, categoryMask = REGION_MASK.all) => {
+    const pA = bonePos(boneA);
+    const pB = bonePos(boneB);
+    if (!pA || !pB) return;
+    const diff = pB.clone().sub(pA);
+    const dist = diff.length();
+    if (dist < 0.04) return;
+    const axis = diff.clone().divideScalar(dist);
+    const mid = diff.clone().multiplyScalar(0.5);
+    out.push(makeBodyCollider({
+      id,
+      name,
+      type: "capsule",
+      bone: boneA,
+      offset: [mid.x, mid.y, mid.z],
+      axis: [axis.x, axis.y, axis.z],
+      radius: radius * s,
+      length: dist * lenFactor,
+      categoryMask,
+    }));
+  };
+
+  if (hasBone("SKEL_Head")) {
+    out.push(makeBodyCollider({
+      id: "head_sphere",
+      name: "Head",
+      type: "sphere",
+      bone: "SKEL_Head",
+      offset: [0, 0.045 * s, 0.015 * s],
+      radius: 0.115 * s,
+    }));
+  }
+  if (hasBone("SKEL_Neck_1") && hasBone("SKEL_Head")) {
+    addCapsuleBetween("neck_capsule", "Neck", "SKEL_Neck_1", "SKEL_Head", 0.062, 0.80);
+  } else if (hasBone("SKEL_Neck_1")) {
+    out.push(makeBodyCollider({
+      id: "neck_capsule",
+      name: "Neck",
+      type: "capsule",
+      bone: "SKEL_Neck_1",
+      offset: [0, 0.04 * s, 0],
+      axis: [0, 1, 0],
+      radius: 0.062 * s,
+      length: 0.10 * s,
+    }));
+  }
+  if (hasBone("SKEL_Spine3")) {
+    out.push(makeBodyCollider({
+      id: "chest_capsule",
+      name: "Chest / Torso",
+      type: "capsule",
+      bone: "SKEL_Spine3",
+      offset: [0, 0.01 * s, -0.02 * s],
+      axis: [0, 1, 0],
+      radius: 0.135 * s,
+      length: 0.18 * s,
+      categoryMask: REGION_MASK.all & ~REGION_MASK.chest, // Ribcage Plane guards chest inward clip cleanly
+    }));
+    out.push(makeBodyCollider({
+      id: "ribcage_plane",
+      name: "Ribcage Plane (Chest)",
+      type: "planar",
+      bone: "SKEL_Spine3",
+      offset: [0, 0.02 * s, 0.065 * s],
+      axis: [0, 0, 1],
+      radius: 0.01,
+      categoryMask: REGION_MASK.chest,
+    }));
+  }
+  if (hasBone("SKEL_Pelvis")) {
+    out.push(makeBodyCollider({
+      id: "pelvis_sphere",
+      name: "Pelvis",
+      type: "sphere",
+      bone: "SKEL_Pelvis",
+      offset: [0, -0.01 * s, 0],
+      radius: 0.135 * s,
+    }));
+  }
+  addCapsuleBetween("l_thigh_capsule", "Left Thigh", "SKEL_L_Thigh", "SKEL_L_Calf", 0.092, 0.85);
+  addCapsuleBetween("r_thigh_capsule", "Right Thigh", "SKEL_R_Thigh", "SKEL_R_Calf", 0.092, 0.85);
+  addCapsuleBetween("l_arm_capsule", "Left Upper Arm", "SKEL_L_UpperArm", "SKEL_L_Forearm", 0.066, 0.84);
+  addCapsuleBetween("r_arm_capsule", "Right Upper Arm", "SKEL_R_UpperArm", "SKEL_R_Forearm", 0.066, 0.84);
+
+  const rootPos = bonePos("SKEL_ROOT") || bonePos("SKEL_Pelvis");
+  const floorY = target.feetY ?? -1.0;
+  if (hasBone("SKEL_ROOT") && rootPos) {
+    out.push(makeBodyCollider({
+      id: "ground_floor",
+      name: "Ground Floor",
+      type: "planar",
+      bone: "SKEL_ROOT",
+      offset: [0, floorY - rootPos.y, 0],
+      axis: [0, 1, 0],
+      radius: 0.01,
+      categoryMask: REGION_MASK.all,
+    }));
+  }
+  return out;
+}
+
+// Auto-generates XPBD bone-to-bone distance constraints connecting adjacent skirt/cloth/cape/hair chains
+// at matching chainDepth into a smooth ring or curtain (preventing skirt panels from splitting apart).
+export function autoBoneConstraints(entries, src = null, fitted = null) {
+  if (!entries || entries.length < 2) return [];
+  const posOf = (e) => {
+    if (fitted?.bones?.has(e.gameBone)) {
+      const b = fitted.bones.get(e.gameBone);
+      b.updateWorldMatrix(true, false);
+      return b.getWorldPosition(new THREE.Vector3());
+    }
+    if (src?.bones?.[e.sourceIndex]) {
+      src.bones[e.sourceIndex].updateWorldMatrix(true, false);
+      return src.bones[e.sourceIndex].getWorldPosition(new THREE.Vector3());
+    }
+    return null;
+  };
+
+  // Group candidate cloth/pelvis/leg/torso/head bones by (groupKey, chainDepth).
+  const groups = new Map();
+  for (const e of entries) {
+    if (!e.gameBone) continue;
+    const isCloth = e.preset === "cloth" || e.region === "pelvis" || e.region === "leg";
+    const isHair = e.preset === "hair_soft" || e.preset === "ponytail";
+    if (!isCloth && !isHair) continue;
+    const groupKind = isCloth ? "cloth" : "hair";
+    const key = `${groupKind}:${e.chainDepth || 0}`;
+    if (!groups.has(key)) groups.set(key, { kind: groupKind, items: [] });
+    groups.get(key).items.push({ entry: e, pos: posOf(e) });
+  }
+
+  const out = [];
+  const seenPairs = new Set();
+  const addLink = (a, b, dist, compliance) => {
+    if (!a || !b || a === b) return;
+    const pairKey = a < b ? `${a}|${b}` : `${b}|${a}`;
+    if (seenPairs.has(pairKey)) return;
+    seenPairs.add(pairKey);
+    out.push({
+      id: `xpbd_${out.length + 1}`,
+      boneA: a,
+      boneB: b,
+      restLength: +Math.max(0.02, dist).toFixed(4),
+      compliance: XPBD_COMPLIANCE[compliance] ? compliance : "leather",
+    });
+  };
+
+  for (const { kind, items } of groups.values()) {
+    if (items.length < 2) continue;
+    const compliance = kind === "cloth" ? "leather" : "rubber";
+    const withPos = items.filter((it) => it.pos);
+    if (withPos.length >= 2) {
+      const center = new THREE.Vector3();
+      for (const it of withPos) center.add(it.pos);
+      center.divideScalar(withPos.length);
+      // Order radially around centroid in XZ plane so skirt panels form a continuous ring.
+      const ordered = [...withPos].sort(
+        (a, b) => Math.atan2(a.pos.z - center.z, a.pos.x - center.x) - Math.atan2(b.pos.z - center.z, b.pos.x - center.x),
+      );
+      const count = ordered.length;
+      const closeRing = kind === "cloth" && count >= 3;
+      const maxSpan = kind === "cloth" ? 0.55 : 0.28;
+      for (let i = 0; i < count; i++) {
+        const j = (i + 1) % count;
+        if (!closeRing && j === 0) break;
+        const d = ordered[i].pos.distanceTo(ordered[j].pos);
+        if (d > 1e-3 && d <= maxSpan) {
+          addLink(ordered[i].entry.gameBone, ordered[j].entry.gameBone, d, compliance);
+        }
+      }
+    } else if (kind === "cloth") {
+      for (let i = 0; i + 1 < items.length; i++) {
+        addLink(items[i].entry.gameBone, items[i + 1].entry.gameBone, 0.14, compliance);
+      }
+    }
+  }
+  return out;
+}
+
+// Sanitizes ALL physics entries (unlimited), plus optional KawaiiPhysics colliders & XPBD bone constraints,
+// for GLB export & C++ runtime consumption.
+// Returns a plain array when called without colliders/boneConstraints (v1 backwards-compatible) and a v2
+// object `{ version: 2, bones, colliders, boneConstraints }` whenever colliders or boneConstraints are present.
+export function serializePhysics(entries, extras = null) {
+  const bones = (entries || [])
     .filter((e) => e && e.gameBone)
     .map((e) => {
       const maxAngle = Number(e.maxAngle) || 35;
+      const yawScale = Number.isFinite(Number(e.yawScale)) ? Number(e.yawScale) : 0.65;
+      const defaultYaw = Math.round(maxAngle * yawScale);
       return {
         bone: e.gameBone,
         source: e.sourceName || "",
         region: e.region || "torso",
         preset: e.preset || "accessory",
+        jointType: JOINT_TYPES[e.jointType] ? e.jointType : "ball",
         stiffness: Number(e.stiffness) || 12,
         damping: Number(e.damping) || 0.35,
         gravity: Number(e.gravity) || 0.5,
@@ -535,65 +874,484 @@ export function serializePhysics(entries) {
         maxAngle,
         pitchMin: Number.isFinite(Number(e.pitchMin)) ? Number(e.pitchMin) : -maxAngle,
         pitchMax: Number.isFinite(Number(e.pitchMax)) ? Number(e.pitchMax) : maxAngle,
-        yawScale: Number.isFinite(Number(e.yawScale)) ? Number(e.yawScale) : 0.65,
+        yawMin: Number.isFinite(Number(e.yawMin)) ? Number(e.yawMin) : -defaultYaw,
+        yawMax: Number.isFinite(Number(e.yawMax)) ? Number(e.yawMax) : defaultYaw,
+        yawScale,
         rollScale: Number.isFinite(Number(e.rollScale)) ? Number(e.rollScale) : 1.0,
         stretch: Number(e.stretch) || 0,
+        radius: Number.isFinite(Number(e.radius)) ? +Number(e.radius).toFixed(4) : 0.025,
+        boneLength: Number.isFinite(Number(e.boneLength)) ? +Number(e.boneLength).toFixed(4) : 0,
+        worldDampingLoc: Number.isFinite(Number(e.worldDampingLoc)) ? +Number(e.worldDampingLoc).toFixed(3) : 0.80,
+        worldDampingRot: Number.isFinite(Number(e.worldDampingRot)) ? +Number(e.worldDampingRot).toFixed(3) : 0.80,
+        collideMask: Number.isInteger(e.collideMask) ? e.collideMask : REGION_MASK.all,
         chainParent: e.chainParent || "",
         chainDepth: Number(e.chainDepth) || 0,
       };
     });
+
+  const rawCols = Array.isArray(extras?.colliders) ? extras.colliders : [];
+  const rawLinks = Array.isArray(extras?.boneConstraints) ? extras.boneConstraints : [];
+  if (!rawCols.length && !rawLinks.length && extras?.version !== 2) return bones;
+
+  const colliders = rawCols
+    .filter((c) => c && c.bone && COLLIDER_TYPES[c.type])
+    .map((c) => ({
+      name: c.name || c.id || c.type,
+      type: c.type,
+      bone: c.bone,
+      offset: (Array.isArray(c.offset) ? c.offset : [0, 0, 0]).slice(0, 3).map((v) => +Number(v || 0).toFixed(4)),
+      axis: (Array.isArray(c.axis) ? c.axis : [0, 1, 0]).slice(0, 3).map((v) => +Number(v || 0).toFixed(4)),
+      radius: +THREE.MathUtils.clamp(Number(c.radius) || 0.08, 0.005, 0.8).toFixed(4),
+      length: +THREE.MathUtils.clamp(Number(c.length) || 0, 0, 1.5).toFixed(4),
+      extent: (Array.isArray(c.extent) ? c.extent : [0.1, 0.1, 0.1]).slice(0, 3).map((v) => +THREE.MathUtils.clamp(Number(v) || 0.1, 0.01, 0.8).toFixed(4)),
+      limitOuter: !!c.limitOuter,
+      categoryMask: Number.isInteger(c.categoryMask) ? c.categoryMask : REGION_MASK.all,
+    }));
+
+  const boneSet = new Set(bones.map((b) => b.bone));
+  const boneConstraints = rawLinks
+    .filter((l) => l && l.boneA && l.boneB && l.boneA !== l.boneB && (!boneSet.size || (boneSet.has(l.boneA) && boneSet.has(l.boneB))))
+    .map((l) => ({
+      boneA: l.boneA,
+      boneB: l.boneB,
+      restLength: +Math.max(0.01, Number(l.restLength) || 0.12).toFixed(4),
+      compliance: XPBD_COMPLIANCE[l.compliance] ? l.compliance : "leather",
+    }));
+
+  return {
+    version: 2,
+    bones,
+    colliders,
+    boneConstraints,
+  };
 }
 
-// Live viewport spring-pendulum simulator matching plugin/src/jiggle.cpp (analytical damping,
-// EMA acceleration smoothing, chain propagation, asymmetric clip stops, wind, and sleep culling).
+// ============================================================================
+// KawaiiPhysics-faithful Geometry & Constraint Solvers (exported for unit tests)
+// ============================================================================
+
+// Spherical limit: limitOuter=false pushes particle OUTSIDE sphere (body collision);
+// limitOuter=true pulls particle INSIDE sphere (containment limit).
+export function projectSphereLimit(pos, boneRadius, center, colRadius, limitOuter = false) {
+  const dx = pos.x - center.x;
+  const dy = pos.y - center.y;
+  const dz = pos.z - center.z;
+  const distSq = dx * dx + dy * dy + dz * dz;
+  if (!limitOuter) {
+    const minDist = colRadius + boneRadius;
+    if (distSq < minDist * minDist) {
+      const dist = Math.sqrt(distSq);
+      if (dist > 1e-6) {
+        const s = minDist / dist;
+        pos.set(center.x + dx * s, center.y + dy * s, center.z + dz * s);
+      } else {
+        pos.set(center.x, center.y + minDist, center.z);
+      }
+      return true;
+    }
+    return false;
+  } else {
+    const maxDist = Math.max(0.005, colRadius - boneRadius);
+    if (distSq > maxDist * maxDist) {
+      const dist = Math.sqrt(distSq);
+      const s = maxDist / dist;
+      pos.set(center.x + dx * s, center.y + dy * s, center.z + dz * s);
+      return true;
+    }
+    return false;
+  }
+}
+
+// Capsule limit: closest point on segment [segA, segB] -> sphere push-out.
+export function projectCapsuleLimit(pos, boneRadius, segA, segB, colRadius) {
+  const abx = segB.x - segA.x;
+  const aby = segB.y - segA.y;
+  const abz = segB.z - segA.z;
+  const abLenSq = abx * abx + aby * aby + abz * abz;
+  let t = 0;
+  if (abLenSq > 1e-8) {
+    t = ((pos.x - segA.x) * abx + (pos.y - segA.y) * aby + (pos.z - segA.z) * abz) / abLenSq;
+    t = Math.max(0, Math.min(1, t));
+  }
+  const cx = segA.x + abx * t;
+  const cy = segA.y + aby * t;
+  const cz = segA.z + abz * t;
+  const dx = pos.x - cx;
+  const dy = pos.y - cy;
+  const dz = pos.z - cz;
+  const minDist = colRadius + boneRadius;
+  const distSq = dx * dx + dy * dy + dz * dz;
+  if (distSq < minDist * minDist) {
+    const dist = Math.sqrt(distSq);
+    if (dist > 1e-6) {
+      const s = minDist / dist;
+      pos.set(cx + dx * s, cy + dy * s, cz + dz * s);
+    } else {
+      pos.set(cx + minDist, cy, cz);
+    }
+    return true;
+  }
+  return false;
+}
+
+// Oriented Box limit (KawaiiPhysics BoxLimit): closest point on local AABB + minimum-penetration-axis interior push-out.
+export function projectBoxLimit(pos, boneRadius, boxCenter, boxQuat, halfExtents) {
+  const invQ = boxQuat.clone().invert();
+  const local = pos.clone().sub(boxCenter).applyQuaternion(invQ);
+  const hx = Math.max(0.005, halfExtents.x);
+  const hy = Math.max(0.005, halfExtents.y);
+  const hz = Math.max(0.005, halfExtents.z);
+
+  const clampedX = Math.max(-hx, Math.min(hx, local.x));
+  const clampedY = Math.max(-hy, Math.min(hy, local.y));
+  const clampedZ = Math.max(-hz, Math.min(hz, local.z));
+
+  const inside = Math.abs(local.x) < hx && Math.abs(local.y) < hy && Math.abs(local.z) < hz;
+  if (inside) {
+    // Push out along minimum-penetration face (matches KawaiiPhysics BoxLimit interior handling).
+    const px = hx - Math.abs(local.x);
+    const py = hy - Math.abs(local.y);
+    const pz = hz - Math.abs(local.z);
+    if (px <= py && px <= pz) local.x = (local.x >= 0 ? 1 : -1) * (hx + boneRadius);
+    else if (py <= pz) local.y = (local.y >= 0 ? 1 : -1) * (hy + boneRadius);
+    else local.z = (local.z >= 0 ? 1 : -1) * (hz + boneRadius);
+    pos.copy(local.applyQuaternion(boxQuat).add(boxCenter));
+    return true;
+  }
+
+  const dx = local.x - clampedX;
+  const dy = local.y - clampedY;
+  const dz = local.z - clampedZ;
+  const distSq = dx * dx + dy * dy + dz * dz;
+  if (distSq < boneRadius * boneRadius) {
+    const dist = Math.sqrt(distSq);
+    if (dist > 1e-6) {
+      const s = boneRadius / dist;
+      local.set(clampedX + dx * s, clampedY + dy * s, clampedZ + dz * s);
+    } else {
+      local.y = hy + boneRadius;
+    }
+    pos.copy(local.applyQuaternion(boxQuat).add(boxCenter));
+    return true;
+  }
+  return false;
+}
+
+// Planar half-space limit: keeps particle on the +normal side of plane at distance >= boneRadius.
+export function projectPlanarLimit(pos, boneRadius, planePoint, planeNormal) {
+  const nLen = planeNormal.length();
+  if (nLen < 1e-6) return false;
+  const nx = planeNormal.x / nLen;
+  const ny = planeNormal.y / nLen;
+  const nz = planeNormal.z / nLen;
+  const signedDist = (pos.x - planePoint.x) * nx + (pos.y - planePoint.y) * ny + (pos.z - planePoint.z) * nz;
+  if (signedDist < boneRadius) {
+    const push = boneRadius - signedDist;
+    pos.x += nx * push;
+    pos.y += ny * push;
+    pos.z += nz * push;
+    return true;
+  }
+  return false;
+}
+
+// Exact Newton-Eberly closest-point-on-ellipse projection supporting asymmetric semi-axes per quadrant
+// (matches KawaiiPhysics Elliptical / Per-Axis angular limits without corner pinching).
+export function clampEllipticalAngle(pitchDeg, yawDeg, pitchMin, pitchMax, yawMin, yawMax) {
+  const a = Math.max(0.5, pitchDeg >= 0 ? Math.abs(pitchMax) : Math.abs(pitchMin));
+  const b = Math.max(0.5, yawDeg >= 0 ? Math.abs(yawMax) : Math.abs(yawMin));
+  // Handle zero-allowance half-space (e.g. pitchMin == 0 -> hard stop on negative side)
+  const sp = pitchDeg < 0 && pitchMin >= 0 ? 0 : (pitchDeg > 0 && pitchMax <= 0 ? 0 : pitchDeg);
+  const sy = yawDeg < 0 && yawMin >= 0 ? 0 : (yawDeg > 0 && yawMax <= 0 ? 0 : yawDeg);
+  const normSq = (sp * sp) / (a * a) + (sy * sy) / (b * b);
+  if (normSq <= 1.0) return { pitch: sp, yaw: sy, clamped: sp !== pitchDeg || sy !== yawDeg };
+
+  // First-quadrant Newton-Eberly root solve for g(t) = (e0*y0/(t+e0^2))^2 + (e1*y1/(t+e1^2))^2 - 1 = 0
+  const signP = sp < 0 ? -1 : 1;
+  const signY = sy < 0 ? -1 : 1;
+  const swapped = b > a;
+  const e0 = swapped ? b : a;
+  const e1 = swapped ? a : b;
+  const y0 = swapped ? Math.abs(sy) : Math.abs(sp);
+  const y1 = swapped ? Math.abs(sp) : Math.abs(sy);
+
+  let x0 = 0;
+  let x1 = 0;
+  if (y1 > 1e-9) {
+    if (y0 > 1e-9) {
+      const z0 = y0 / e0;
+      const z1 = y1 / e1;
+      const r0 = (e0 / e1) * (e0 / e1);
+      let t = Math.max(r0 * z0 - 1, z1 - 1);
+      const tMin = -1 + 1e-12;
+      if (t < tMin) t = tMin;
+      for (let iter = 0; iter < 12; iter++) {
+        const d0 = t + r0;
+        const d1 = t + 1;
+        const n0 = (r0 * z0) / d0;
+        const n1 = z1 / d1;
+        const g = n0 * n0 + n1 * n1 - 1;
+        if (Math.abs(g) < 1e-10) break;
+        const dg = -2 * ((n0 * n0) / d0 + (n1 * n1) / d1);
+        if (Math.abs(dg) < 1e-14) break;
+        t = Math.max(tMin, t - g / dg);
+      }
+      x0 = (r0 * y0) / (t + r0);
+      x1 = y1 / (t + 1);
+    } else {
+      x0 = 0;
+      x1 = e1;
+    }
+  } else {
+    const num0 = e0 * y0;
+    const denom = e0 * e0 - e1 * e1;
+    if (denom > 1e-9 && num0 < denom) {
+      const xde0 = num0 / denom;
+      x0 = e0 * xde0;
+      x1 = e1 * Math.sqrt(Math.max(0, 1 - xde0 * xde0));
+    } else {
+      x0 = e0;
+      x1 = 0;
+    }
+  }
+
+  const outP = signP * (swapped ? x1 : x0);
+  const outY = signY * (swapped ? x0 : x1);
+  return { pitch: outP, yaw: outY, clamped: true };
+}
+
+// Applies KawaiiPhysics joint angle constraint (Ball/Cone, Elliptical, Hinge, Planar X/Y/Z) to unit direction DIR
+// relative to REST_DIR and orthonormal tangent frame (BASIS_PITCH_AXIS, BASIS_YAW_AXIS).
+export function applyJointAngleLimit(dir, restDir, basisPitch, basisYaw, cfg) {
+  const out = dir.clone().normalize();
+  const jointType = cfg.jointType || "ball";
+  const maxAngle = THREE.MathUtils.clamp(Number(cfg.maxAngle) || 35, 1, 88);
+  const pMin = THREE.MathUtils.clamp(Number.isFinite(Number(cfg.pitchMin)) ? Number(cfg.pitchMin) : -maxAngle, -88, 0);
+  const pMax = THREE.MathUtils.clamp(Number.isFinite(Number(cfg.pitchMax)) ? Number(cfg.pitchMax) : maxAngle, 0, 88);
+  const yMin = THREE.MathUtils.clamp(Number.isFinite(Number(cfg.yawMin)) ? Number(cfg.yawMin) : -maxAngle * (cfg.yawScale ?? 0.65), -88, 0);
+  const yMax = THREE.MathUtils.clamp(Number.isFinite(Number(cfg.yawMax)) ? Number(cfg.yawMax) : maxAngle * (cfg.yawScale ?? 0.65), 0, 88);
+
+  const rad2deg = 180 / Math.PI;
+  const deg2rad = Math.PI / 180;
+
+  // Planar axis locks project out displacement along the locked axis in local frame first.
+  if (jointType === "planar_x" || jointType === "planar_y" || jointType === "planar_z") {
+    const lockAxis = jointType === "planar_x"
+      ? new THREE.Vector3(1, 0, 0)
+      : jointType === "planar_y"
+        ? new THREE.Vector3(0, 1, 0)
+        : new THREE.Vector3(0, 0, 1);
+    const delta = out.clone().sub(restDir);
+    delta.addScaledVector(lockAxis, -delta.dot(lockAxis));
+    out.copy(restDir).add(delta);
+    if (out.lengthSq() > 1e-8) out.normalize();
+    else out.copy(restDir);
+  }
+
+  if (jointType === "hinge") {
+    // Hinge constrains motion strictly to the (restDir, basisPitch) plane, clamping signed angle to [pMin, pMax].
+    const cRest = out.dot(restDir);
+    const cPitch = out.dot(basisPitch);
+    const ang = THREE.MathUtils.clamp(Math.atan2(cPitch, cRest) * rad2deg, pMin, pMax) * deg2rad;
+    return restDir.clone().multiplyScalar(Math.cos(ang)).addScaledVector(basisPitch, Math.sin(ang)).normalize();
+  }
+
+  if (jointType === "elliptical") {
+    const cRest = Math.max(-0.9999, Math.min(1, out.dot(restDir)));
+    const cPitch = out.dot(basisPitch);
+    const cYaw = out.dot(basisYaw);
+    const totalRad = Math.acos(cRest);
+    const planarLen = Math.hypot(cPitch, cYaw);
+    if (planarLen < 1e-7 || totalRad < 1e-7) return out;
+    const totalDeg = totalRad * rad2deg;
+    const pitchDeg = totalDeg * (cPitch / planarLen);
+    const yawDeg = totalDeg * (cYaw / planarLen);
+    const clamped = clampEllipticalAngle(pitchDeg, yawDeg, pMin, pMax, yMin, yMax);
+    if (!clamped.clamped) return out;
+    const newTotalRad = Math.hypot(clamped.pitch, clamped.yaw) * deg2rad;
+    if (newTotalRad < 1e-7) return restDir.clone();
+    const sinT = Math.sin(newTotalRad);
+    const cosT = Math.cos(newTotalRad);
+    const invNorm = 1 / Math.hypot(clamped.pitch, clamped.yaw);
+    return restDir.clone()
+      .multiplyScalar(cosT)
+      .addScaledVector(basisPitch, sinT * clamped.pitch * invNorm)
+      .addScaledVector(basisYaw, sinT * clamped.yaw * invNorm)
+      .normalize();
+  }
+
+  // Default: Ball / Cone limit (plus planar_* after projection)
+  const dot = Math.max(-1, Math.min(1, out.dot(restDir)));
+  const angDeg = Math.acos(dot) * rad2deg;
+  if (angDeg <= maxAngle) return out;
+  const tangent = out.clone().addScaledVector(restDir, -dot);
+  if (tangent.lengthSq() < 1e-10) return restDir.clone();
+  tangent.normalize();
+  const rad = maxAngle * deg2rad;
+  return restDir.clone().multiplyScalar(Math.cos(rad)).addScaledVector(tangent, Math.sin(rad)).normalize();
+}
+
+// Single XPBD distance constraint projection (KawaiiPhysics AnimNode_KawaiiPhysics_Constraint).
+export function solveXpbdBoneConstraint(posA, posB, restLen, complianceVal, dt, lambdaState) {
+  const dx = posA.x - posB.x;
+  const dy = posA.y - posB.y;
+  const dz = posA.z - posB.z;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist < 1e-6) return false;
+  const C = dist - restLen;
+  if (Math.abs(C) < 1e-6) return false;
+  const alpha = complianceVal / Math.max(1e-8, dt * dt);
+  const deltaLambda = (-C - alpha * (lambdaState.lambda || 0)) / (2.0 + alpha);
+  lambdaState.lambda = (lambdaState.lambda || 0) + deltaLambda;
+  const nx = dx / dist;
+  const ny = dy / dist;
+  const nz = dz / dist;
+  posA.x += nx * deltaLambda;
+  posA.y += ny * deltaLambda;
+  posA.z += nz * deltaLambda;
+  posB.x -= nx * deltaLambda;
+  posB.y -= ny * deltaLambda;
+  posB.z -= nz * deltaLambda;
+  return true;
+}
+
+function defaultRestTipWorldDir(region) {
+  if (region === "chest") return new THREE.Vector3(0, -0.15, 0.988).normalize();
+  if (region === "head") return new THREE.Vector3(0, -0.92, -0.39).normalize();
+  if (region === "torso") return new THREE.Vector3(0, -0.94, -0.34).normalize();
+  return new THREE.Vector3(0, -1, 0);
+}
+
+// Live viewport KawaiiPhysics Verlet + Colliders + Joint Angle Limits + XPBD Bone-to-Bone simulator
+// matching plugin/src/jiggle.cpp.
 export class PhysicsPreview {
-  constructor(fitted, entries) {
+  constructor(fitted, entries, { colliders = [], boneConstraints = [] } = {}) {
     this.fitted = fitted;
     this.items = [];
+    this.colliders = [];
+    this.boneConstraints = [];
     this.impulse = new THREE.Vector3();
     this.windOn = false;
     this.time = 0;
+
+    fitted?.root?.updateMatrixWorld(true);
+
     const byGame = new Map();
     for (const e of entries || []) {
-      const bone = fitted?.bones?.get(e.gameBone || e.bone);
+      const boneName = e.gameBone || e.bone;
+      const bone = fitted?.bones?.get(boneName);
       if (!bone || !bone.parent) continue;
+
+      const restQ = (fitted.restLocal.get(bone.name) || bone.quaternion).clone();
+      const restP = (fitted.restPos.get(bone.name) || bone.position).clone();
+      const boneWorldPos = bone.getWorldPosition(new THREE.Vector3());
+      const boneWorldQ = bone.getWorldQuaternion(new THREE.Quaternion());
+      const invBoneWorldQ = boneWorldQ.clone().invert();
+
+      // Determine rest tip vector in bone-local frame (from first child bone if present, else region heuristic).
+      let tipDirWorld = defaultRestTipWorldDir(e.region);
+      let boneLen = Number(e.boneLength) > 0.01 ? Number(e.boneLength) : 0;
+      const childBone = bone.children?.find((c) => c.isBone);
+      if (childBone) {
+        const childPos = childBone.getWorldPosition(new THREE.Vector3());
+        const diff = childPos.sub(boneWorldPos);
+        if (diff.length() > 0.015) {
+          if (!boneLen) boneLen = THREE.MathUtils.clamp(diff.length(), 0.05, 0.45);
+          tipDirWorld = diff.normalize();
+        }
+      }
+      if (!boneLen) {
+        boneLen = e.region === "chest" ? 0.08 : e.preset === "ponytail" ? 0.18 : 0.12;
+      }
+
+      // Build orthonormal rest basis (restDir, pitchAxis, yawAxis) in bone-local space.
+      const restDirLocal = tipDirWorld.clone().applyQuaternion(invBoneWorldQ).normalize();
+      const worldFwd = Math.abs(tipDirWorld.z) < 0.85 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+      const pitchWorld = worldFwd.clone().addScaledVector(tipDirWorld, -worldFwd.dot(tipDirWorld)).normalize();
+      const yawWorld = new THREE.Vector3().crossVectors(tipDirWorld, pitchWorld).normalize();
+      const pitchAxisLocal = pitchWorld.clone().applyQuaternion(invBoneWorldQ).normalize();
+      const yawAxisLocal = yawWorld.clone().applyQuaternion(invBoneWorldQ).normalize();
+
+      const restTipWorld = boneWorldPos.clone().addScaledVector(tipDirWorld, boneLen);
       const item = {
         cfg: e,
         bone,
+        boneName,
         parentItem: null,
-        restQ: (fitted.restLocal.get(bone.name) || bone.quaternion).clone(),
-        restP: (fitted.restPos.get(bone.name) || bone.position).clone(),
-        prevWorld: bone.parent.getWorldPosition(new THREE.Vector3()),
+        restQ,
+        restP,
+        boneLen,
+        restDirLocal,
+        pitchAxisLocal,
+        yawAxisLocal,
+        tipPos: restTipWorld.clone(),
+        prevTipPos: restTipWorld.clone(),
+        prevParentPos: boneWorldPos.clone(),
+        prevParentQ: bone.parent.getWorldQuaternion(new THREE.Quaternion()),
         prevVel: new THREE.Vector3(),
         emaAccel: new THREE.Vector3(),
-        angle: new THREE.Vector3(),
-        angVel: new THREE.Vector3(),
         offset: new THREE.Vector3(),
         linVel: new THREE.Vector3(),
+        lastDeltaQ: new THREE.Quaternion(),
         sleepTimer: 0,
         sleeping: false,
         init: false,
       };
       this.items.push(item);
-      byGame.set(e.gameBone || e.bone, item);
+      byGame.set(boneName, item);
     }
-    // Sort parents before children so parent angular velocity propagates cleanly down chains.
+
+    // Sort parents before children so chain propagation and world matrices stay top-down.
     this.items.sort((a, b) => (a.cfg.chainDepth || 0) - (b.cfg.chainDepth || 0));
     for (const it of this.items) {
       if (it.cfg.chainParent && byGame.has(it.cfg.chainParent)) {
         it.parentItem = byGame.get(it.cfg.chainParent);
       }
     }
-    this._q = new THREE.Quaternion();
-    this._e = new THREE.Euler(0, 0, 0, "XYZ");
-    this._p = new THREE.Vector3();
-    this._v = new THREE.Vector3();
-    this._a = new THREE.Vector3();
-    this._invQ = new THREE.Quaternion();
+
+    // Bind body colliders to live driving bones and capture rest world quaternion for delta rotation.
+    for (const c of colliders || []) {
+      const drv = fitted?.bones?.get(c.bone);
+      if (!drv) continue;
+      this.colliders.push({
+        cfg: c,
+        bone: drv,
+        restWorldQInv: drv.getWorldQuaternion(new THREE.Quaternion()).invert(),
+        offsetVec: new THREE.Vector3(...(c.offset || [0, 0, 0])),
+        axisVec: new THREE.Vector3(...(c.axis || [0, 1, 0])).normalize(),
+        extentVec: new THREE.Vector3(...(c.extent || [0.1, 0.1, 0.1])),
+      });
+    }
+
+    // Bind XPBD bone-to-bone constraints.
+    for (const l of boneConstraints || []) {
+      const a = byGame.get(l.boneA);
+      const b = byGame.get(l.boneB);
+      if (!a || !b || a === b) continue;
+      const restLen = Number(l.restLength) > 0.005 ? Number(l.restLength) : a.tipPos.distanceTo(b.tipPos);
+      const comp = XPBD_COMPLIANCE[l.compliance]?.value ?? XPBD_COMPLIANCE.leather.value;
+      this.boneConstraints.push({
+        cfg: l,
+        a,
+        b,
+        restLen: Math.max(0.01, restLen),
+        compliance: comp,
+        lambdaState: { lambda: 0 },
+      });
+    }
+
+    this._v1 = new THREE.Vector3();
+    this._v2 = new THREE.Vector3();
+    this._v3 = new THREE.Vector3();
+    this._v4 = new THREE.Vector3();
+    this._q1 = new THREE.Quaternion();
+    this._q2 = new THREE.Quaternion();
   }
 
   shake(strength = 18) {
-    this.impulse.set((Math.random() - 0.5) * strength, strength * 0.75, (Math.random() - 0.5) * strength);
+    const sx = (Math.random() < 0.5 ? -1 : 1) * (0.65 + Math.random() * 0.35) * strength;
+    const sz = (Math.random() < 0.5 ? -1 : 1) * (0.55 + Math.random() * 0.45) * strength;
+    this.impulse.set(sx, strength * 0.45, sz);
     for (const it of this.items) {
       it.sleeping = false;
       it.sleepTimer = 0;
@@ -612,11 +1370,10 @@ export class PhysicsPreview {
 
   reset() {
     for (const it of this.items) {
-      it.angle.set(0, 0, 0);
-      it.angVel.set(0, 0, 0);
       it.offset.set(0, 0, 0);
       it.linVel.set(0, 0, 0);
       it.emaAccel.set(0, 0, 0);
+      it.lastDeltaQ.identity();
       it.sleepTimer = 0;
       it.sleeping = false;
       it.init = false;
@@ -624,118 +1381,208 @@ export class PhysicsPreview {
       it.bone.position.copy(it.restP);
     }
     this.fitted?.root?.updateMatrixWorld(true);
+    for (const it of this.items) {
+      const p = it.bone.getWorldPosition(new THREE.Vector3());
+      const q = it.bone.getWorldQuaternion(new THREE.Quaternion());
+      const tip = p.clone().addScaledVector(it.restDirLocal.clone().applyQuaternion(q), it.boneLen);
+      it.tipPos.copy(tip);
+      it.prevTipPos.copy(tip);
+      it.prevParentPos.copy(p);
+    }
+  }
+
+  _evalColliderWorld(col) {
+    col.bone.updateWorldMatrix(true, false);
+    const origin = col.bone.getWorldPosition(new THREE.Vector3());
+    const deltaQ = col.bone.getWorldQuaternion(new THREE.Quaternion()).multiply(col.restWorldQInv);
+    const center = origin.clone().add(col.offsetVec.clone().applyQuaternion(deltaQ));
+    const axis = col.axisVec.clone().applyQuaternion(deltaQ).normalize();
+    return { center, axis, deltaQ };
   }
 
   update(dt, animated = false) {
     if (!this.items.length || !(dt > 0)) return;
     const stepDt = Math.min(dt, 0.05);
     this.time += stepDt;
-    const substeps = Math.max(1, Math.min(4, Math.ceil(stepDt / (1 / 90))));
+    const substeps = Math.max(1, Math.min(4, Math.ceil(stepDt / (1 / 120))));
     const h = stepDt / substeps;
-    const deg2rad = Math.PI / 180;
     const emaAlpha = 1 - Math.exp(-stepDt * 24);
 
-    for (const it of this.items) {
-      it.bone.parent.updateWorldMatrix(true, false);
-      it.bone.parent.getWorldPosition(this._p);
+    // 1. Pre-evaluate live world poses of all body colliders for this frame.
+    const liveCols = this.colliders.map((col) => {
+      const w = this._evalColliderWorld(col);
+      const halfL = (Number(col.cfg.length) || 0) * 0.5;
+      return {
+        cfg: col.cfg,
+        center: w.center,
+        axis: w.axis,
+        deltaQ: w.deltaQ,
+        segA: w.center.clone().addScaledVector(w.axis, -halfL),
+        segB: w.center.clone().addScaledVector(w.axis, halfL),
+        extent: col.extentVec,
+      };
+    });
+
+    // 2. Capture posed root positions & posed rest-frame orientations before physics override.
+    const poseData = this.items.map((it) => {
+      if (!animated) {
+        it.bone.quaternion.copy(it.restQ);
+        it.bone.position.copy(it.restP);
+      } else {
+        // Strip previous frame's physics delta before reading live animation pose.
+        it.bone.quaternion.multiply(it.lastDeltaQ.clone().invert());
+      }
+      it.bone.updateWorldMatrix(true, false);
+      const rootPos = it.bone.getWorldPosition(new THREE.Vector3());
+      const poseWorldQ = it.bone.getWorldQuaternion(new THREE.Quaternion());
+      const invPoseWorldQ = poseWorldQ.clone().invert();
+      const poseDir = it.restDirLocal.clone().applyQuaternion(poseWorldQ).normalize();
+      const poseTip = rootPos.clone().addScaledVector(poseDir, it.boneLen);
+
       if (!it.init) {
-        it.prevWorld.copy(this._p);
+        it.tipPos.copy(poseTip);
+        it.prevTipPos.copy(poseTip);
+        it.prevParentPos.copy(rootPos);
         it.prevVel.set(0, 0, 0);
         it.emaAccel.set(0, 0, 0);
         it.init = true;
       }
-      this._v.subVectors(this._p, it.prevWorld).divideScalar(Math.max(stepDt, 1e-4));
-      if (this._p.distanceTo(it.prevWorld) > 1.5) {
+
+      const vel = this._v1.subVectors(rootPos, it.prevParentPos).divideScalar(Math.max(stepDt, 1e-4));
+      if (rootPos.distanceTo(it.prevParentPos) > 1.5) {
+        // Teleport guard
+        it.tipPos.copy(poseTip);
+        it.prevTipPos.copy(poseTip);
+        vel.set(0, 0, 0);
         it.prevVel.set(0, 0, 0);
-        this._v.set(0, 0, 0);
         it.emaAccel.set(0, 0, 0);
-        it.angVel.set(0, 0, 0);
       }
-      this._a.subVectors(this._v, it.prevVel).divideScalar(Math.max(stepDt, 1e-4));
-      it.emaAccel.lerp(this._a, emaAlpha);
-      this._a.copy(it.emaAccel).add(this.impulse);
-      it.prevWorld.copy(this._p);
-      it.prevVel.copy(this._v);
+      const accel = this._v2.subVectors(vel, it.prevVel).divideScalar(Math.max(stepDt, 1e-4));
+      it.emaAccel.lerp(accel, emaAlpha);
+      const totalAccel = it.emaAccel.clone().add(this.impulse);
 
-      it.bone.parent.getWorldQuaternion(this._invQ).invert();
-      this._a.applyQuaternion(this._invQ);
+      // World damping translates prevTipPos with root movement so fast locomotion stays stable.
+      const wdLoc = THREE.MathUtils.clamp(Number(it.cfg.worldDampingLoc) ?? 0.80, 0, 1);
+      const moveDelta = this._v3.subVectors(rootPos, it.prevParentPos).multiplyScalar(1 - wdLoc);
+      it.prevTipPos.add(moveDelta);
+      it.tipPos.add(moveDelta);
 
-      const k = Math.max(1, Number(it.cfg.stiffness) || 12);
-      const damp = THREE.MathUtils.clamp(Number(it.cfg.damping) || 0.35, 0.05, 0.98);
-      const c = 2 * damp * Math.sqrt(k);
-      const inertia = Number(it.cfg.inertia) || 1.0;
-      const grav = Number(it.cfg.gravity) || 0;
-      const windGain = this.windOn ? (Number(it.cfg.wind) || 0.35) : 0;
-      const maxDeg = THREE.MathUtils.clamp(Number(it.cfg.maxAngle) || 35, 1, 85);
-      const pMin = THREE.MathUtils.clamp(Number.isFinite(Number(it.cfg.pitchMin)) ? Number(it.cfg.pitchMin) : -maxDeg, -maxDeg, 0);
-      const pMax = THREE.MathUtils.clamp(Number.isFinite(Number(it.cfg.pitchMax)) ? Number(it.cfg.pitchMax) : maxDeg, 0, maxDeg);
-      const yawMax = maxDeg * THREE.MathUtils.clamp(Number(it.cfg.yawScale) || 0.65, 0.1, 1.0);
-      const rollMax = maxDeg * THREE.MathUtils.clamp(Number(it.cfg.rollScale) || 1.0, 0.1, 1.0);
-      const stretch = THREE.MathUtils.clamp(Number(it.cfg.stretch) || 0, 0, 0.15);
+      it.prevParentPos.copy(rootPos);
+      it.prevVel.copy(vel);
 
-      const windX = windGain ? (Math.sin(this.time * 3.1 + (it.cfg.chainDepth || 0) * 0.7) * 0.6 + 0.5) * windGain * 45 : 0;
-      const windZ = windGain ? Math.cos(this.time * 2.3 + (it.cfg.sourceIndex || 0) * 0.5) * windGain * 32 : 0;
-      const pLagX = it.parentItem ? it.parentItem.angVel.x * 0.28 : 0;
-      const pLagZ = it.parentItem ? it.parentItem.angVel.z * 0.28 : 0;
+      return { it, rootPos, poseWorldQ, invPoseWorldQ, poseDir, poseTip, totalAccel };
+    });
 
-      const driveX = THREE.MathUtils.clamp((-this._a.z - this._a.y * 0.5) * inertia * 4.5 - grav * 6.0 + windX - pLagX, -420, 420);
-      const driveY = THREE.MathUtils.clamp(this._a.x * inertia * 2.5, -420, 420);
-      const driveZ = THREE.MathUtils.clamp(this._a.x * inertia * 4.5 + windZ - pLagZ, -420, 420);
+    // 3. Fixed-substep Verlet + Stiffness + Collision Limits + Joint Angle Limits + Bone Length + XPBD.
+    for (let s = 0; s < substeps; s++) {
+      for (const pd of poseData) {
+        const { it, rootPos, poseWorldQ, invPoseWorldQ, poseTip, totalAccel } = pd;
+        const k = Math.max(1, Number(it.cfg.stiffness) || 12);
+        const damp = THREE.MathUtils.clamp(Number(it.cfg.damping) || 0.35, 0.05, 0.98);
+        const inertia = Number(it.cfg.inertia) || 1.0;
+        const grav = Number(it.cfg.gravity) || 0;
+        const windGain = this.windOn ? (Number(it.cfg.wind) || 0.35) : 0;
+        const radius = THREE.MathUtils.clamp(Number(it.cfg.radius) || 0.025, 0.004, 0.25);
 
-      const activeInput = Math.abs(driveX) + Math.abs(driveY) + Math.abs(driveZ) > 0.6 || this.impulse.lengthSq() > 0.05 || windGain > 0;
-      if (it.sleeping && !activeInput) {
-        if (!animated) {
-          it.bone.quaternion.copy(it.restQ);
-          it.bone.position.copy(it.restP);
+        // Verlet velocity with exponential frame-rate-independent damping.
+        const omega = Math.sqrt(k * 4.5);
+        const cDamp = 2.0 * damp * omega;
+        const velDamp = Math.exp(-cDamp * h);
+        const vx = (it.tipPos.x - it.prevTipPos.x) * velDamp;
+        const vy = (it.tipPos.y - it.prevTipPos.y) * velDamp;
+        const vz = (it.tipPos.z - it.prevTipPos.z) * velDamp;
+        it.prevTipPos.copy(it.tipPos);
+
+        // External acceleration (gravity + wind + inertial reaction) + Hooke spring pull toward posed tip.
+        const windX = windGain ? (Math.sin(this.time * 3.1 + (it.cfg.chainDepth || 0) * 0.7) * 0.6 + 0.5) * windGain * 14.0 : 0;
+        const windZ = windGain ? Math.cos(this.time * 2.3 + (it.cfg.sourceIndex || 0) * 0.5) * windGain * 10.0 : 0;
+        const stiffK = omega * omega;
+        const ax = THREE.MathUtils.clamp(-totalAccel.x * inertia * 0.85 + windX, -120, 120) + (poseTip.x - it.tipPos.x) * stiffK;
+        const ay = THREE.MathUtils.clamp(-totalAccel.y * inertia * 0.85 - grav * 4.5, -120, 120) + (poseTip.y - it.tipPos.y) * stiffK;
+        const az = THREE.MathUtils.clamp(-totalAccel.z * inertia * 0.85 + windZ, -120, 120) + (poseTip.z - it.tipPos.z) * stiffK;
+
+        it.tipPos.x += vx + ax * h * h;
+        it.tipPos.y += vy + ay * h * h;
+        it.tipPos.z += vz + az * h * h;
+
+        // Body collision limits filtered by region bitmask.
+        const mask = (Number.isInteger(it.cfg.collideMask) ? it.cfg.collideMask : REGION_MASK.all) & regionBit(it.cfg.region);
+        for (const col of liveCols) {
+          if ((col.cfg.categoryMask & mask) === 0) continue;
+          if (col.cfg.type === "sphere") {
+            projectSphereLimit(it.tipPos, radius, col.center, col.cfg.radius, !!col.cfg.limitOuter);
+          } else if (col.cfg.type === "capsule") {
+            projectCapsuleLimit(it.tipPos, radius, col.segA, col.segB, col.cfg.radius);
+          } else if (col.cfg.type === "box") {
+            projectBoxLimit(it.tipPos, radius, col.center, col.deltaQ, col.extent);
+          } else if (col.cfg.type === "planar") {
+            if (projectPlanarLimit(it.tipPos, radius, col.center, col.axis)) {
+              const rootAbove = this._v4.subVectors(rootPos, col.center).dot(col.axis) - radius;
+              if (rootAbove > 0 && rootAbove < it.boneLen) {
+                const rel = it.tipPos.clone().sub(rootPos);
+                const tang = rel.addScaledVector(col.axis, -rel.dot(col.axis));
+                if (tang.lengthSq() < 1e-8) tang.set(0, 0, 1);
+                tang.normalize();
+                const reqTang = Math.sqrt(Math.max(0, it.boneLen * it.boneLen - rootAbove * rootAbove));
+                it.tipPos.copy(rootPos).addScaledVector(col.axis, -rootAbove).addScaledVector(tang, reqTang);
+              }
+            }
+          }
         }
-        continue;
-      }
-      it.sleeping = false;
 
-      const expDamp = Math.exp(-c * h);
-      for (let s = 0; s < substeps; s++) {
-        it.angVel.x = (it.angVel.x + (driveX - k * it.angle.x) * h) * expDamp;
-        it.angVel.y = (it.angVel.y + (driveY - k * it.angle.y) * h) * expDamp;
-        it.angVel.z = (it.angVel.z + (driveZ - k * it.angle.z) * h) * expDamp;
-        it.angle.x = THREE.MathUtils.clamp(it.angle.x + it.angVel.x * h, pMin, pMax);
-        it.angle.y = THREE.MathUtils.clamp(it.angle.y + it.angVel.y * h, -yawMax, yawMax);
-        it.angle.z = THREE.MathUtils.clamp(it.angle.z + it.angVel.z * h, -rollMax, rollMax);
+        // Joint angle limit in pose-local space + bone length preservation.
+        const localDir = this._v4.subVectors(it.tipPos, rootPos);
+        if (localDir.lengthSq() < 1e-10) localDir.copy(pd.poseDir);
+        localDir.applyQuaternion(invPoseWorldQ).normalize();
+        const clampedLocal = applyJointAngleLimit(localDir, it.restDirLocal, it.pitchAxisLocal, it.yawAxisLocal, it.cfg);
+        const clampedWorld = clampedLocal.applyQuaternion(poseWorldQ).normalize();
+        it.tipPos.copy(rootPos).addScaledVector(clampedWorld, it.boneLen);
+
+        // Optional linear soft-tissue stretch along local acceleration.
+        const stretch = THREE.MathUtils.clamp(Number(it.cfg.stretch) || 0, 0, 0.15);
         if (stretch > 0) {
-          const lx = THREE.MathUtils.clamp(-this._a.x * 0.002 * inertia, -0.5, 0.5) - k * it.offset.x;
-          const ly = THREE.MathUtils.clamp(-this._a.y * 0.003 * inertia, -0.5, 0.5) - k * it.offset.y;
-          const lz = THREE.MathUtils.clamp(-this._a.z * 0.002 * inertia, -0.5, 0.5) - k * it.offset.z;
-          it.linVel.x = (it.linVel.x + lx * h) * expDamp;
-          it.linVel.y = (it.linVel.y + ly * h) * expDamp;
-          it.linVel.z = (it.linVel.z + lz * h) * expDamp;
+          const localA = totalAccel.clone().applyQuaternion(invPoseWorldQ);
+          const c = 2 * damp * Math.sqrt(k);
+          const expD = Math.exp(-c * h);
+          it.linVel.x = (it.linVel.x + (THREE.MathUtils.clamp(-localA.x * 0.002 * inertia, -0.5, 0.5) - k * it.offset.x) * h) * expD;
+          it.linVel.y = (it.linVel.y + (THREE.MathUtils.clamp(-localA.y * 0.003 * inertia, -0.5, 0.5) - k * it.offset.y) * h) * expD;
+          it.linVel.z = (it.linVel.z + (THREE.MathUtils.clamp(-localA.z * 0.002 * inertia, -0.5, 0.5) - k * it.offset.z) * h) * expD;
           it.offset.x = THREE.MathUtils.clamp(it.offset.x + it.linVel.x * h, -stretch, stretch);
           it.offset.y = THREE.MathUtils.clamp(it.offset.y + it.linVel.y * h, -stretch, stretch);
           it.offset.z = THREE.MathUtils.clamp(it.offset.z + it.linVel.z * h, -stretch, stretch);
         }
       }
 
-      const settled = Math.abs(it.angle.x) + Math.abs(it.angle.y) + Math.abs(it.angle.z) < 0.08
-        && Math.abs(it.angVel.x) + Math.abs(it.angVel.y) + Math.abs(it.angVel.z) < 0.5
-        && !activeInput;
-      if (settled) {
-        it.sleepTimer += stepDt;
-        if (it.sleepTimer >= 0.25) {
-          it.sleeping = true;
-          it.angle.set(0, 0, 0);
-          it.angVel.set(0, 0, 0);
+      // XPBD Bone-to-Bone Constraints (2 iterations per substep; reset lambda each substep per Macklin XPBD).
+      if (this.boneConstraints.length) {
+        for (const bc of this.boneConstraints) bc.lambdaState.lambda = 0;
+        for (let iter = 0; iter < 2; iter++) {
+          for (const bc of this.boneConstraints) {
+            solveXpbdBoneConstraint(bc.a.tipPos, bc.b.tipPos, bc.restLen, bc.compliance, h, bc.lambdaState);
+          }
         }
-      } else {
-        it.sleepTimer = 0;
+        // Re-enforce bone lengths & joint limits after XPBD projection.
+        for (const pd of poseData) {
+          const { it, rootPos, poseWorldQ, invPoseWorldQ } = pd;
+          const localDir = this._v4.subVectors(it.tipPos, rootPos);
+          if (localDir.lengthSq() < 1e-10) continue;
+          localDir.applyQuaternion(invPoseWorldQ).normalize();
+          const clampedLocal = applyJointAngleLimit(localDir, it.restDirLocal, it.pitchAxisLocal, it.yawAxisLocal, it.cfg);
+          const clampedWorld = clampedLocal.applyQuaternion(poseWorldQ).normalize();
+          it.tipPos.copy(rootPos).addScaledVector(clampedWorld, it.boneLen);
+        }
       }
-
-      if (!animated) {
-        it.bone.quaternion.copy(it.restQ);
-        it.bone.position.copy(it.restP);
-      }
-      this._e.set(it.angle.x * deg2rad, it.angle.y * deg2rad, it.angle.z * deg2rad, "XYZ");
-      this._q.setFromEuler(this._e);
-      it.bone.quaternion.multiply(this._q);
-      if (stretch > 0) it.bone.position.add(it.offset);
     }
+
+    // 4. Write final bone-local delta quaternions & offsets back onto Three.js skeleton.
+    for (const pd of poseData) {
+      const { it, rootPos, invPoseWorldQ } = pd;
+      const simLocalDir = this._v4.subVectors(it.tipPos, rootPos).applyQuaternion(invPoseWorldQ).normalize();
+      it.lastDeltaQ.setFromUnitVectors(it.restDirLocal, simLocalDir);
+      it.bone.quaternion.multiply(it.lastDeltaQ);
+      if (Number(it.cfg.stretch) > 0) it.bone.position.add(it.offset);
+    }
+
     this.impulse.multiplyScalar(Math.exp(-stepDt * 18));
     if (this.impulse.lengthSq() < 1e-4) this.impulse.set(0, 0, 0);
   }

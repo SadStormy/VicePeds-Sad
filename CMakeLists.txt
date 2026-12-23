@@ -20,10 +20,11 @@ endif()
 add_library(ViceCel SHARED
   celshading/src/main.cpp
   celshading/src/cel_params.cpp
+  celshading/src/material_loader.cpp
   celshading/src/d3d12_pass.cpp)
 set_target_properties(ViceCel PROPERTIES SUFFIX ".asi")
 target_include_directories(ViceCel PRIVATE "${VICEHOOK_SDK}/inc" celshading/include celshading/src)
-target_link_libraries(ViceCel PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib" d3d12 dxgi)
+target_link_libraries(ViceCel PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib" d3d12 dxgi windowscodecs ole32)
 target_compile_definitions(ViceCel PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(ViceCel PRIVATE /W4 /WX /utf-8)
 
@@ -52,6 +53,7 @@ add_library(VicePeds SHARED
   plugin/src/firstperson.cpp
   plugin/src/cel_bridge.cpp
   celshading/src/cel_params.cpp
+  celshading/src/material_loader.cpp
   plugin/src/art.rc)
 set_target_properties(VicePeds PROPERTIES SUFFIX ".asi")
 target_include_directories(VicePeds PRIVATE "${VICEHOOK_SDK}/inc" celshading/include celshading/src)
@@ -65,7 +67,7 @@ endif()
 add_library(minhook STATIC ${minhook_SOURCE_DIR}/src/buffer.c ${minhook_SOURCE_DIR}/src/hook.c
   ${minhook_SOURCE_DIR}/src/trampoline.c ${minhook_SOURCE_DIR}/src/hde/hde64.c)
 target_include_directories(minhook PUBLIC ${minhook_SOURCE_DIR}/include)
-target_link_libraries(VicePeds PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib")
+target_link_libraries(VicePeds PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib" windowscodecs ole32)
 target_link_libraries(VicePeds PRIVATE minhook)
 target_compile_definitions(VicePeds PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(VicePeds PRIVATE /W4 /WX /utf-8)
@@ -99,7 +101,7 @@ target_compile_definitions(pacetest PRIVATE NOMINMAX)
 target_compile_options(pacetest PRIVATE /W4 /WX /utf-8)
 add_test(NAME pace COMMAND pacetest)
 
-# Checks the jiggle spring-pendulum physics solver, bone tags, unlimited bone LOD multiplexing, and sleep culling.
+# Checks the jiggle spring-pendulum physics solver, KawaiiPhysics joints/colliders/XPBD, bone tags, and 64-slot budget.
 add_executable(jiggletest tests/jiggletest.cpp plugin/src/jiggle.cpp)
 target_include_directories(jiggletest PRIVATE plugin/src)
 target_compile_definitions(jiggletest PRIVATE VP_UNIT_TEST NOMINMAX)
@@ -120,8 +122,8 @@ target_compile_definitions(fptest PRIVATE VP_UNIT_TEST NOMINMAX)
 target_compile_options(fptest PRIVATE /W4 /WX /utf-8)
 add_test(NAME firstperson COMMAND fptest)
 
-# Checks ViceCel Core presets, INI roundtrip, Alpha/SSS/Emissive/Cel materials.json parser, ped projection, CB packer, and API gate.
-add_executable(celtest tests/celtest.cpp celshading/src/cel_params.cpp)
+# Checks ViceCel Core presets, INI roundtrip, MaterialLoader, PSO spec, HDR10/scRGB, partial ped projection, CB packer, and API v1/v2 gate.
+add_executable(celtest tests/celtest.cpp celshading/src/cel_params.cpp celshading/src/material_loader.cpp)
 target_include_directories(celtest PRIVATE celshading/include celshading/src)
 target_compile_definitions(celtest PRIVATE VP_UNIT_TEST NOMINMAX)
 target_compile_options(celtest PRIVATE /W4 /WX /utf-8)

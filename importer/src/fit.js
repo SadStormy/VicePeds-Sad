@@ -173,7 +173,7 @@ function chainWeights(p, joints, bones, out, weight) {
   } else out.push([bones[best], weight]);
 }
 
-function toStandard(m, materialOverrides, meshName = "") {
+function toStandard(m, materialOverrides, meshName = "", fallbackKey = "") {
   if (!m) return new THREE.MeshStandardMaterial({ color: 0xbbbbbb, roughness: 0.8 });
   let s;
   if (m.isMeshStandardMaterial) {
@@ -202,29 +202,34 @@ function toStandard(m, materialOverrides, meshName = "") {
     });
     if (m.normalScale && s.normalMap) s.normalScale.copy(m.normalScale);
   }
-  const key = m.name || meshName;
-  const ov = materialOverrides?.get?.(key) || materialOverrides?.get?.(m.name);
+  const key = m.name || meshName || fallbackKey;
+  const ov = materialOverrides?.get?.(key) || materialOverrides?.get?.(m.name) || (fallbackKey ? materialOverrides?.get?.(fallbackKey) : undefined);
   const res = resolveMaterialPreset(m, ov, [meshName]);
-  if (ov) {
-    s.roughness = res.roughness;
-    s.metalness = res.metalness;
-    if (res.emissive > 0.01) {
-      const ec = res.emissiveColor || [1, 1, 1];
-      s.emissive.setRGB(ec[0], ec[1], ec[2]);
-      s.emissiveIntensity = res.emissive;
-    }
-    if (res.alphaMode === "MASK") {
-      s.alphaTest = res.alphaCutoff ?? 0.5;
-      s.transparent = false;
-      s.opacity = 1;
-    } else if (res.alphaMode === "BLEND") {
-      s.transparent = true;
-      s.opacity = res.opacity ?? 0.5;
-    } else {
-      s.alphaTest = 0;
-      s.transparent = false;
-      s.opacity = 1;
-    }
+  // Always apply resolved PBR / Emissive / Alpha properties so auto-detected presets (metal, glass, emissive, hair_cutout, cel_*)
+  // export faithfully to GLB even when the user did not manually tweak sliders.
+  if (ov || !s.roughnessMap) s.roughness = res.roughness;
+  if (ov || !s.metalnessMap) s.metalness = res.metalness;
+  if (res.emissive > 0.01) {
+    const ec = res.emissiveColor || [1, 1, 1];
+    s.emissive.setRGB(ec[0], ec[1], ec[2]);
+    s.emissiveIntensity = res.emissive;
+  } else if (ov) {
+    s.emissive.setRGB(0, 0, 0);
+    s.emissiveIntensity = 0;
+  }
+  if (res.alphaMode === "MASK") {
+    s.alphaTest = res.alphaCutoff ?? 0.5;
+    s.transparent = false;
+    s.opacity = 1;
+    s.side = THREE.DoubleSide;
+  } else if (res.alphaMode === "BLEND") {
+    s.transparent = true;
+    s.opacity = res.opacity ?? 0.5;
+    s.side = THREE.DoubleSide;
+  } else if (ov) {
+    s.alphaTest = 0;
+    s.transparent = false;
+    s.opacity = 1;
   }
   // Pack separate roughness/metallic/AO maps (or inverted glossiness) into one glTF ORM texture for lossless GLB export.
   const needsOrmPack = (s.roughnessMap && s.metalnessMap && s.roughnessMap !== s.metalnessMap)
@@ -666,7 +671,21 @@ export function fit(src, map, target, options = {}) {
     }
 
     // Physics & source facial bones keep their own joint pivots on the fitted GTA VI skeleton.
-    const physList = Array.isArray(options.physics) ? options.physics : [];
+    const physList = Array.isArray(options.physics)
+      ? options.physics
+      : Array.isArray(options.physics?.bones)
+        ? options.physics.bones
+        : [];
+    const physColliders = Array.isArray(options.physicsColliders)
+      ? options.physicsColliders
+      : Array.isArray(options.physics?.colliders)
+        ? options.physics.colliders
+        : [];
+    const physConstraints = Array.isArray(options.physicsConstraints)
+      ? options.physicsConstraints
+      : Array.isArray(options.physics?.boneConstraints)
+        ? options.physics.boneConstraints
+        : [];
     const physIndexOf = (p) => (Number.isInteger(p?.sourceIndex) ? p.sourceIndex : p?.srcBone);
     for (const p of physList) {
       const si = physIndexOf(p);
@@ -806,6 +825,12 @@ export function fit(src, map, target, options = {}) {
     let zeroCount = 0;
     let morphs = 0;
     const meshes = [];
+    const seenStdMat = new Map();
+    const fallbackKeyOf = (m) => {
+      if (!m) return "";
+      if (!seenStdMat.has(m)) seenStdMat.set(m, `material_${seenStdMat.size}`);
+      return seenStdMat.get(m);
+    };
     const p = new THREE.Vector3();
     for (const mesh of src.meshes) {
       const geo = mesh.geometry;
@@ -872,8 +897,8 @@ export function fit(src, map, target, options = {}) {
         if (baked.morphNrm?.length) out.morphAttributes.normal = baked.morphNrm.map((arr) => new THREE.BufferAttribute(arr, 3));
       }
       const mats = Array.isArray(mesh.material)
-        ? mesh.material.map((m) => toStandard(m, options.materials, mesh.name))
-        : toStandard(mesh.material, options.materials, mesh.name);
+        ? mesh.material.map((m) => toStandard(m, options.materials, mesh.name, fallbackKeyOf(m)))
+        : toStandard(mesh.material, options.materials, mesh.name, fallbackKeyOf(mesh.material));
       const sm = new THREE.SkinnedMesh(out, mats);
       sm.name = mesh.name || "mesh";
       sm.frustumCulled = false;
@@ -921,7 +946,19 @@ export function fit(src, map, target, options = {}) {
       });
     }
 
-    const serializedPhysics = serializePhysics(physList, target);
+    const serializedPhysics = serializePhysics(physList, {
+      colliders: physColliders,
+      boneConstraints: physConstraints,
+    });
+    const hasPhysics = Array.isArray(serializedPhysics)
+      ? serializedPhysics.length > 0
+      : (serializedPhysics.bones?.length > 0 || serializedPhysics.colliders?.length > 0 || serializedPhysics.boneConstraints?.length > 0);
+    if (physColliders.length || physConstraints.length) {
+      report.push({
+        level: "ok",
+        text: `Physics joints & constraints: ${physColliders.length} body collider${physColliders.length === 1 ? "" : "s"}, ${physConstraints.length} XPBD bone link${physConstraints.length === 1 ? "" : "s"}`,
+      });
+    }
     const serializedMaterials = serializeMaterials(src, options.materials);
     const materialSummary = Object.keys(serializedMaterials).length ? summarizeCharacterMaterials(serializedMaterials) : null;
     const serializedFacial = serializeFacial(faceMap, usedFacialBones);
@@ -933,7 +970,7 @@ export function fit(src, map, target, options = {}) {
       height: +height.toFixed(3),
       boneMap: Object.fromEntries([...map].map(([slot, i]) => [slot, src.bones[i].name])),
       ...(placed.size ? { placed: [...placed.keys()] } : {}),
-      ...(serializedPhysics.length ? { physics: serializedPhysics } : {}),
+      ...(hasPhysics ? { physics: serializedPhysics } : {}),
       ...(Object.keys(serializedMaterials).length ? { materials: serializedMaterials, materialSummary } : {}),
       ...(serializedFacial ? { facial: serializedFacial } : {}),
       firstPerson: serializedFirstPerson,

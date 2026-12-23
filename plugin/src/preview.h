@@ -7,6 +7,8 @@
 #pragma once
 #include <cstdint>
 
+#include "main.h"
+
 namespace preview {
 
 // Where the preview box is, in 0..1 of the game window. The menu sets it every frame it draws the box.
@@ -17,6 +19,8 @@ void want(uint64_t modelKey, float height);
 
 enum class State { None, Waiting, Shown, Refused };
 State state();
+// The live preview ped currently spawned in the studio/world, or an invalid Ped when none is shown.
+Ped currentPed();
 
 // From the menu's script, around a swap: waits for a spawn under way to end, then removes the preview and shows
 // the player, until resume.
