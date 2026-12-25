@@ -2,10 +2,20 @@
 // properties (Alpha cutout/translucent, Skin Subsurface Scattering, Emissive, and Toon/Anime Cel Shading)
 // instead of flattening every surface onto one matte cloth material.
 
+export const SHADING_MODELS = {
+  pbr: { id: "pbr", label: "PBR Realistic" },
+  cel: { id: "cel", label: "Anime Cel / Toon" },
+  hybrid: { id: "hybrid", label: "Hybrid PBR + Cel" },
+};
+
 const BASE_DEFAULTS = {
+  shadingModel: "pbr",
   roughness: 0.85,
   metalness: 0.0,
   specular: 0.20,
+  normalStrength: 1.0,
+  aoStrength: 1.0,
+  clearcoat: 0.0,
   emissive: 0.0,
   emissiveColor: [1.0, 1.0, 1.0],
   alphaMode: "OPAQUE",
@@ -19,7 +29,9 @@ const BASE_DEFAULTS = {
   celSmoothness: 0.08,
   celShadowTint: [0.80, 0.76, 0.92],
   celRim: 0.45,
+  celRimColor: [1.0, 0.96, 0.92],
   celOutline: 0.45,
+  celOutlineColor: [0.06, 0.05, 0.08],
   carrier: "opaque_pbr",
 };
 
@@ -50,6 +62,7 @@ export const MATERIAL_PRESETS = {
     roughness: 0.42,
     metalness: 0.0,
     specular: 0.60,
+    clearcoat: 0.15,
   }),
   glossy: def({
     id: "glossy",
@@ -57,6 +70,7 @@ export const MATERIAL_PRESETS = {
     roughness: 0.22,
     metalness: 0.05,
     specular: 0.80,
+    clearcoat: 0.45,
   }),
   metal: def({
     id: "metal",
@@ -64,6 +78,7 @@ export const MATERIAL_PRESETS = {
     roughness: 0.25,
     metalness: 0.95,
     specular: 0.95,
+    clearcoat: 0.25,
   }),
   eye: def({
     id: "eye",
@@ -71,6 +86,7 @@ export const MATERIAL_PRESETS = {
     roughness: 0.08,
     metalness: 0.0,
     specular: 1.0,
+    clearcoat: 0.85,
   }),
   emissive: def({
     id: "emissive",
@@ -108,6 +124,7 @@ export const MATERIAL_PRESETS = {
     roughness: 0.06,
     metalness: 0.10,
     specular: 1.0,
+    clearcoat: 0.90,
     alphaMode: "BLEND",
     opacity: 0.35,
     carrier: "glass",
@@ -115,6 +132,7 @@ export const MATERIAL_PRESETS = {
   cel_toon: def({
     id: "cel_toon",
     label: "Cel / Toon (Anime)",
+    shadingModel: "cel",
     roughness: 0.75,
     metalness: 0.0,
     specular: 0.30,
@@ -123,12 +141,15 @@ export const MATERIAL_PRESETS = {
     celSmoothness: 0.08,
     celShadowTint: [0.78, 0.75, 0.94],
     celRim: 0.55,
+    celRimColor: [1.0, 0.96, 0.92],
     celOutline: 0.50,
+    celOutlineColor: [0.06, 0.05, 0.08],
     carrier: "cel_toon",
   }),
   cel_skin: def({
     id: "cel_skin",
     label: "Anime Skin (Cel + SSS)",
+    shadingModel: "cel",
     roughness: 0.55,
     metalness: 0.0,
     specular: 0.35,
@@ -140,12 +161,15 @@ export const MATERIAL_PRESETS = {
     celSmoothness: 0.10,
     celShadowTint: [0.95, 0.74, 0.76],
     celRim: 0.45,
+    celRimColor: [1.0, 0.94, 0.90],
     celOutline: 0.42,
+    celOutlineColor: [0.10, 0.06, 0.08],
     carrier: "cel_skin",
   }),
   cel_hair: def({
     id: "cel_hair",
     label: "Anime Hair (Cel + Alpha)",
+    shadingModel: "cel",
     roughness: 0.48,
     metalness: 0.0,
     specular: 0.50,
@@ -156,7 +180,9 @@ export const MATERIAL_PRESETS = {
     celSmoothness: 0.08,
     celShadowTint: [0.76, 0.72, 0.90],
     celRim: 0.65,
+    celRimColor: [1.0, 0.97, 0.94],
     celOutline: 0.45,
+    celOutlineColor: [0.06, 0.05, 0.09],
     carrier: "cel_cutout",
   }),
 };
@@ -168,6 +194,8 @@ const PBR_ROLES = [
   ["orm", /^(orm|arm|rma|mra|metallicroughness|metalrough|roughmetal|comp)$/],
   ["roughness", /^(rough(ness)?|gloss(iness)?|smooth(ness)?)$/],
   ["metallic", /^(metal(lic|ness)?|spec(ular)?)$/],
+  ["ao", /^(ao|occ(lusion)?|ambientocc(lusion)?|cavity)$/],
+  ["toon", /^(toon|ramp|celramp|toonramp|lut|matcap)$/],
   ["emissive", /^(emis(sion|sive|sv)|glow|selfillum|illum)$/],
   ["alpha", /^(opacity|alpha|transp(arency)?|mask|cutout)$/],
 ];
@@ -418,13 +446,27 @@ export function resolveMaterialPreset(material, override, meshNames = []) {
     : base.emissiveColor;
   const vrmShade = Array.isArray(material?.userData?.vrmShadeColor) ? material.userData.vrmShadeColor : base.celShadowTint;
   const alphaMode = ["OPAQUE", "MASK", "BLEND"].includes(override?.alphaMode) ? override.alphaMode : base.alphaMode;
-  const celEnabled = typeof override?.celEnabled === "boolean" ? override.celEnabled : base.celEnabled;
+
+  let shadingModel = SHADING_MODELS[override?.shadingModel] ? override.shadingModel : base.shadingModel;
+  let celEnabled;
+  if (SHADING_MODELS[override?.shadingModel]) {
+    celEnabled = shadingModel !== "pbr";
+  } else if (typeof override?.celEnabled === "boolean") {
+    celEnabled = override.celEnabled;
+    shadingModel = celEnabled ? (base.shadingModel === "hybrid" ? "hybrid" : "cel") : "pbr";
+  } else {
+    celEnabled = base.celEnabled;
+  }
 
   return {
     preset: base.id,
+    shadingModel,
     roughness: clamp01(override?.roughness ?? (override?.preset ? base.roughness : (typeof material?.roughness === "number" ? material.roughness : base.roughness)), base.roughness),
     metalness: clamp01(override?.metalness ?? (override?.preset ? base.metalness : (typeof material?.metalness === "number" ? material.metalness : base.metalness)), base.metalness),
     specular: clamp01(override?.specular, base.specular),
+    normalStrength: Number.isFinite(override?.normalStrength) ? Math.max(0, Math.min(2, override.normalStrength)) : base.normalStrength,
+    aoStrength: clamp01(override?.aoStrength, base.aoStrength),
+    clearcoat: clamp01(override?.clearcoat, base.clearcoat),
     emissive: Number.isFinite(override?.emissive) ? Math.max(0, Math.min(5, override.emissive)) : base.emissive,
     emissiveColor: clampRgb(override?.emissiveColor, matEmisRgb),
     alphaMode,
@@ -438,7 +480,9 @@ export function resolveMaterialPreset(material, override, meshNames = []) {
     celSmoothness: Number.isFinite(override?.celSmoothness) ? Math.max(0.01, Math.min(0.45, override.celSmoothness)) : base.celSmoothness,
     celShadowTint: clampRgb(override?.celShadowTint, vrmShade),
     celRim: Number.isFinite(override?.celRim) ? Math.max(0, Math.min(1.5, override.celRim)) : base.celRim,
+    celRimColor: clampRgb(override?.celRimColor, base.celRimColor),
     celOutline: Number.isFinite(override?.celOutline) ? Math.max(0, Math.min(1.5, override.celOutline)) : base.celOutline,
+    celOutlineColor: clampRgb(override?.celOutlineColor, base.celOutlineColor),
     invertRoughness: !!override?.invertRoughness,
     invertAlpha: !!override?.invertAlpha,
     alphaFromLuma: !!override?.alphaFromLuma,
@@ -446,7 +490,7 @@ export function resolveMaterialPreset(material, override, meshNames = []) {
   };
 }
 
-// Aggregates per-material resolved presets into a character-level summary for atlas.py, VicePeds.asi, and ViceCel.asi.
+// Aggregates per-material resolved presets into a character-level summary for atlas.py, ViceMaterials.dll, VicePeds.asi, and ViceCel.asi.
 export function summarizeCharacterMaterials(materialsObj) {
   const entries = Object.values(materialsObj || {}).filter((v) => v && typeof v === "object");
   let alphaMode = "OPAQUE";
@@ -460,12 +504,20 @@ export function summarizeCharacterMaterials(materialsObj) {
   let emissiveScale = 0.0;
   let emissiveColor = [1.0, 1.0, 1.0];
   let hasCel = false;
+  let hasHybrid = false;
+  let hasPbrNonCel = false;
   let celPriority = -1;
   let celBands = 3;
   let celSmoothness = 0.08;
   let celRim = 0.0;
   let celOutline = 0.0;
   let celShadowTint = [0.80, 0.76, 0.92];
+  let celRimColor = [1.0, 0.96, 0.92];
+  let celOutlineColor = [0.06, 0.05, 0.08];
+  let pbrSpecular = 0.20;
+  let aoStrength = 1.0;
+  let clearcoat = 0.0;
+  let hasPbrEnhanced = false;
 
   for (const m of entries) {
     if (m.alphaMode === "BLEND") {
@@ -487,28 +539,47 @@ export function summarizeCharacterMaterials(materialsObj) {
       emissiveScale = m.emissive;
       emissiveColor = clampRgb(m.emissiveColor, emissiveColor);
     }
-    if (m.celEnabled) {
+    pbrSpecular = Math.max(pbrSpecular, clamp01(m.specular, 0.20));
+    clearcoat = Math.max(clearcoat, clamp01(m.clearcoat, 0.0));
+    if (Number.isFinite(m.aoStrength)) aoStrength = Math.min(aoStrength, clamp01(m.aoStrength, 1.0));
+    if ((m.clearcoat || 0) > 0.05 || (m.metalness || 0) > 0.15 || Math.abs((m.specular ?? 0.2) - 0.2) > 0.15) {
+      hasPbrEnhanced = true;
+    }
+    if (m.shadingModel === "hybrid") hasHybrid = true;
+    if (m.celEnabled || m.shadingModel === "cel" || m.shadingModel === "hybrid") {
       hasCel = true;
-      // Pick primary cel profile deterministically (cel_skin > cel_toon > cel_hair > other) instead of last-iteration overwrite.
       const prio = m.preset === "cel_skin" ? 3 : m.preset === "cel_toon" ? 2 : m.preset === "cel_hair" ? 1 : 0;
       if (prio > celPriority) {
         celPriority = prio;
         celBands = m.celBands ?? celBands;
         celSmoothness = m.celSmoothness ?? celSmoothness;
         celShadowTint = clampRgb(m.celShadowTint, celShadowTint);
+        celRimColor = clampRgb(m.celRimColor, celRimColor);
+        celOutlineColor = clampRgb(m.celOutlineColor, celOutlineColor);
       }
       celRim = Math.max(celRim, m.celRim ?? 0.45);
       celOutline = Math.max(celOutline, m.celOutline ?? 0.45);
+    } else {
+      hasPbrNonCel = true;
     }
   }
 
-  // Whole-body entity opacity is only reduced when ALL materials on the character are translucent BLEND (e.g. hologram/ghost avatar),
-  // preventing a single glass visor or cornea lens from turning the entire ped semi-transparent in GTA VI.
+  const shadingModel = hasHybrid || (hasCel && hasPbrNonCel && clearcoat > 0.25)
+    ? "hybrid"
+    : hasCel
+      ? "cel"
+      : "pbr";
+
   const wholeBodyOpacity = entries.length > 0 && blendCount === entries.length
     ? (blendOpacitySum / blendCount)
     : 1.0;
 
   return {
+    shadingModel,
+    hasPbrEnhanced,
+    pbrSpecular: +pbrSpecular.toFixed(3),
+    aoStrength: +aoStrength.toFixed(3),
+    clearcoat: +clearcoat.toFixed(3),
     hasAlpha: alphaMode !== "OPAQUE",
     alphaMode,
     minOpacity: +minOpacity.toFixed(3),
@@ -525,7 +596,9 @@ export function summarizeCharacterMaterials(materialsObj) {
     celBands: +celBands.toFixed(2),
     celSmoothness: +celSmoothness.toFixed(3),
     celRim: +celRim.toFixed(3),
+    celRimColor: celRimColor.map((v) => +v.toFixed(3)),
     celOutline: +celOutline.toFixed(3),
+    celOutlineColor: celOutlineColor.map((v) => +v.toFixed(3)),
     celShadowTint: celShadowTint.map((v) => +v.toFixed(3)),
   };
 }
@@ -549,4 +622,31 @@ export function serializeMaterials(src, overrides = new Map()) {
     idx++;
   }
   return out;
+}
+
+export function exportMaterialsJson(src, overrides = new Map()) {
+  const materials = src instanceof Map
+    ? Object.fromEntries(src)
+    : src?.meshes
+      ? serializeMaterials(src, overrides)
+      : (src && typeof src === "object" ? src : {});
+  return JSON.stringify({
+    version: 2,
+    materials,
+    materialSummary: summarizeCharacterMaterials(materials),
+  }, null, 2);
+}
+
+export function importMaterialsJson(jsonText) {
+  const parsed = JSON.parse(String(jsonText || ""));
+  const raw = parsed && typeof parsed.materials === "object" ? parsed.materials : parsed;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Material JSON must be an object mapping material names to PBR/Cel properties.");
+  }
+  const map = new Map();
+  for (const [key, val] of Object.entries(raw)) {
+    if (!key || !val || typeof val !== "object") continue;
+    map.set(key, resolveMaterialPreset(null, val, [key]));
+  }
+  return map;
 }

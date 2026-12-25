@@ -8,7 +8,7 @@ import * as THREE from "three";
 import { SLOTS, SLOT } from "./bonemap.js";
 import { rest } from "./skeleton.js";
 import { isMissing, placeJoints, splitsFor, split, toShare } from "./placing.js";
-import { serializePhysics } from "./physics.js";
+import { allocateGamePhysicsSlots, serializePhysics } from "./physics.js";
 import {
   compositeAlphaIntoBaseColor,
   packOrmTexture,
@@ -209,6 +209,10 @@ function toStandard(m, materialOverrides, meshName = "", fallbackKey = "") {
   // export faithfully to GLB even when the user did not manually tweak sliders.
   if (ov || !s.roughnessMap) s.roughness = res.roughness;
   if (ov || !s.metalnessMap) s.metalness = res.metalness;
+  if (s.normalMap && Number.isFinite(res.normalStrength)) {
+    s.normalScale.set((Math.sign(s.normalScale?.x) || 1) * res.normalStrength, (Math.sign(s.normalScale?.y) || 1) * res.normalStrength);
+  }
+  if (s.aoMap) s.aoMapIntensity = res.aoStrength ?? 1.0;
   if (res.emissive > 0.01) {
     const ec = res.emissiveColor || [1, 1, 1];
     s.emissive.setRGB(ec[0], ec[1], ec[2]);
@@ -234,7 +238,7 @@ function toStandard(m, materialOverrides, meshName = "", fallbackKey = "") {
   // Pack separate roughness/metallic/AO maps (or inverted glossiness) into one glTF ORM texture for lossless GLB export.
   const needsOrmPack = (s.roughnessMap && s.metalnessMap && s.roughnessMap !== s.metalnessMap)
     || (s.roughnessMap && res.invertRoughness)
-    || ((s.roughnessMap || s.metalnessMap) && s.aoMap && s.aoMap !== s.roughnessMap);
+    || (s.aoMap && s.aoMap !== s.roughnessMap);
   if (needsOrmPack) {
     const packed = packOrmTexture(THREE, {
       roughTex: s.roughnessMap,
@@ -247,6 +251,7 @@ function toStandard(m, materialOverrides, meshName = "", fallbackKey = "") {
     if (packed) {
       s.roughnessMap = packed;
       s.metalnessMap = packed;
+      s.aoMap = packed;
     }
   }
   // Composite standalone alphaMap into baseColor RGBA because glTF 2.0 drops Three.js material.alphaMap on export.
@@ -671,11 +676,23 @@ export function fit(src, map, target, options = {}) {
     }
 
     // Physics & source facial bones keep their own joint pivots on the fitted GTA VI skeleton.
-    const physList = Array.isArray(options.physics)
-      ? options.physics
-      : Array.isArray(options.physics?.bones)
-        ? options.physics.bones
-        : [];
+    // When v3 ViceCloth components are provided, GTA VI secondary slots are allocated automatically & invisibly.
+    const rawPhysComps = Array.isArray(options.physicsComponents) ? options.physicsComponents : [];
+    const orderedPhysComps = [
+      ...rawPhysComps.filter((c) => c && c.enabled !== false && c.simType !== "mesh_cloth"),
+      ...rawPhysComps.filter((c) => c && c.enabled !== false && c.simType === "mesh_cloth"),
+    ];
+    const nonMeshComps = orderedPhysComps.filter((c) => c.simType !== "mesh_cloth");
+    const meshClothComps = orderedPhysComps.filter((c) => c.simType === "mesh_cloth");
+    const preAlloc = nonMeshComps.length ? allocateGamePhysicsSlots(nonMeshComps, src, target, map) : null;
+
+    let physList = preAlloc
+      ? preAlloc.entries
+      : Array.isArray(options.physics)
+        ? options.physics
+        : Array.isArray(options.physics?.bones)
+          ? options.physics.bones
+          : [];
     const physColliders = Array.isArray(options.physicsColliders)
       ? options.physicsColliders
       : Array.isArray(options.physics?.colliders)
@@ -911,6 +928,92 @@ export function fit(src, map, target, options = {}) {
       meshes.push(sm);
     }
 
+    // 7b. ViceCloth Mesh Cloth: allocate hidden GTA VI proxy bones, position pivots at fitted rest nodes,
+    // and smoothly re-skin painted Move vertices across nearest proxy bones (blending seamlessly at Fixed seams).
+    let finalAlloc = preAlloc;
+    if (meshClothComps.length) {
+      root.updateMatrixWorld(true);
+      finalAlloc = allocateGamePhysicsSlots(orderedPhysComps, src, target, map, options.physicsPaintMaps, {
+        root,
+        bones: byName,
+        height,
+      });
+      physList = finalAlloc.entries;
+      let boundProxyNodes = 0;
+      let boundProxyMeshes = 0;
+      const invParentMat = new THREE.Matrix4();
+      const worldP = new THREE.Vector3();
+
+      for (const mp of finalAlloc.meshClothProxies || []) {
+        const sm = mp.mesh;
+        const proxy = mp.proxy;
+        if (!sm?.geometry?.attributes?.skinIndex || !proxy?.nodes?.length) continue;
+        let meshHadNodes = false;
+        for (const node of proxy.nodes) {
+          if (node.isFixed || !node.gameBone) continue;
+          const B = byName.get(node.gameBone);
+          if (!B || !B.parent) continue;
+          B.parent.updateWorldMatrix(true, false);
+          invParentMat.copy(B.parent.matrixWorld).invert();
+          worldP.set(node.pos[0], node.pos[1], node.pos[2]).applyMatrix4(invParentMat);
+          B.position.copy(worldP);
+          boundProxyNodes++;
+          meshHadNodes = true;
+        }
+        if (!meshHadNodes) continue;
+        boundProxyMeshes++;
+
+        const siAttr = sm.geometry.attributes.skinIndex;
+        const swAttr = sm.geometry.attributes.skinWeight;
+        for (const rb of proxy.renderBindings || []) {
+          const vi = rb.vertex;
+          if (vi < 0 || vi >= siAttr.count) continue;
+          const merged = new Map();
+          let fixedWeight = 0;
+          for (let k = 0; k < rb.nodes.length; k++) {
+            const node = proxy.nodes[rb.nodes[k]];
+            const w = rb.weights[k] || 0;
+            if (!node || w <= 0) continue;
+            if (!node.isFixed && node.gameBone && gi(node.gameBone) !== undefined) {
+              const gIdx = gi(node.gameBone);
+              merged.set(gIdx, (merged.get(gIdx) || 0) + w);
+            } else {
+              fixedWeight += w;
+            }
+          }
+          if (fixedWeight > 1e-5) {
+            for (let c = 0; c < 4; c++) {
+              const ow = swAttr.getComponent(vi, c);
+              if (ow > 0) {
+                const og = siAttr.getComponent(vi, c);
+                merged.set(og, (merged.get(og) || 0) + ow * fixedWeight);
+              }
+            }
+          }
+          const top = [...merged].filter(([, w]) => w > 0).sort((a, b) => b[1] - a[1]).slice(0, 4);
+          const sum = top.reduce((acc, [, w]) => acc + w, 0);
+          if (sum > 1e-6) {
+            for (let c = 0; c < 4; c++) {
+              siAttr.setComponent(vi, c, c < top.length ? top[c][0] : 0);
+              swAttr.setComponent(vi, c, c < top.length ? top[c][1] / sum : 0);
+            }
+          }
+        }
+        siAttr.needsUpdate = true;
+        swAttr.needsUpdate = true;
+      }
+
+      if (boundProxyNodes > 0) {
+        root.updateMatrixWorld(true);
+        skeleton.calculateInverses();
+        for (const sm of meshes) sm.bind(skeleton, new THREE.Matrix4());
+        report.push({
+          level: "ok",
+          text: `Mesh Cloth: ${boundProxyNodes} proxy node${boundProxyNodes === 1 ? "" : "s"} bound across ${boundProxyMeshes} fitted mesh${boundProxyMeshes === 1 ? "" : "es"}`,
+        });
+      }
+    }
+
     // 8. Synthesize GTA VI facial bone weights from morph targets when enabled.
     const usedFacialBones = faceMap ? synthesizeFacialRig(root, faceMap, target) : new Set();
 
@@ -946,19 +1049,22 @@ export function fit(src, map, target, options = {}) {
       });
     }
 
+    const boundComps = finalAlloc?.components || [];
     const serializedPhysics = serializePhysics(physList, {
+      version: boundComps.length ? 3 : undefined,
       mode: options.physicsMode || null,
-      simple: options.physicsSimple || null,
+      simple: boundComps.length ? null : (options.physicsSimple || null),
+      components: boundComps.length ? boundComps : undefined,
       colliders: physColliders,
       boneConstraints: physConstraints,
     });
     const hasPhysics = Array.isArray(serializedPhysics)
       ? serializedPhysics.length > 0
-      : (serializedPhysics.bones?.length > 0 || serializedPhysics.colliders?.length > 0 || serializedPhysics.boneConstraints?.length > 0);
+      : (serializedPhysics.components?.length > 0 || serializedPhysics.bones?.length > 0 || serializedPhysics.colliders?.length > 0 || serializedPhysics.boneConstraints?.length > 0);
     if (physColliders.length || physConstraints.length) {
       report.push({
         level: "ok",
-        text: `Physics joints & constraints: ${physColliders.length} body collider${physColliders.length === 1 ? "" : "s"}, ${physConstraints.length} XPBD bone link${physConstraints.length === 1 ? "" : "s"}`,
+        text: `VicePhysics constraints: ${physColliders.length} tapered collider${physColliders.length === 1 ? "" : "s"}, ${physConstraints.length} cloth link${physConstraints.length === 1 ? "" : "s"}`,
       });
     }
     const serializedMaterials = serializeMaterials(src, options.materials);
@@ -1003,6 +1109,7 @@ export function fit(src, map, target, options = {}) {
       root, bones: byName, skeleton, meshes, report, height, half: wide * k,
       restLocal, restPos, anchors: [...anchors.keys()], joints, share, added,
       firstPerson: serializedFirstPerson, ik: serializedIk,
+      physicsAlloc: finalAlloc,
     };
   } finally {
     // Leave the original standing upright at the fitted size, but unposed.

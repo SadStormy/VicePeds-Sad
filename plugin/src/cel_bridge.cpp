@@ -327,7 +327,8 @@ void tick(Ped player, const std::vector<Ped>& extraPeds, bool firstPerson, Ped p
         // 3. Submit projected screen-space region to ViceCel Core D3D12 shader.
         // In First-Person mode, skip the player's own ellipse so looking down at torso/hands has zero seam.
         if (!sendRegions || (isPlayer && firstPerson)) return;
-        const bool hasAnyEffect = prof->hasCel || prof->hasSss || prof->hasEmissive || prof->alphaMode != 0 || forceAnimePreset;
+        const bool hasAnyEffect = prof->hasCel || prof->hasSss || prof->hasEmissive || prof->alphaMode != 0 ||
+                                  prof->clearcoat > 0.04f || prof->pbrSpecular > 0.50f || forceAnimePreset;
         if (!hasAnyEffect) return;
 
         const Vector3 pos = ENTITY::GET_ENTITY_COORDS(ped, TRUE);
@@ -366,11 +367,14 @@ void tick(Ped player, const std::vector<Ped>& extraPeds, bool firstPerson, Ped p
         if (forceAnimePreset && !scaled.hasCel) {
             const ViceCelConfig presetCfg = vicecel::defaultConfig(static_cast<ViceCelPreset>(g_preset));
             scaled.hasCel = true;
+            scaled.shadingModel = 1;
             scaled.celBands = presetCfg.celBands;
             scaled.celSmoothness = presetCfg.celSmoothness;
             scaled.celRimStrength = presetCfg.celRimStrength;
             scaled.outlineStrength = presetCfg.outlineStrength;
             std::memcpy(scaled.celShadowTint, presetCfg.celShadowTint, sizeof(scaled.celShadowTint));
+            std::memcpy(scaled.celRimColor, presetCfg.celRimColor, sizeof(scaled.celRimColor));
+            std::memcpy(scaled.celOutlineColor, presetCfg.outlineColor, sizeof(scaled.celOutlineColor));
         }
         scaled.sssStrength *= kSssMult[std::clamp(g_sssLevel, 0, 3)];
         scaled.outlineStrength *= kOutlineMult[std::clamp(g_outlineLevel, 0, 3)];

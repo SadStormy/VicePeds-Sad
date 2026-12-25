@@ -190,7 +190,9 @@ void tickStandalonePlayerMaterials() {
     if (g_celApi->getPreset && g_celApi->getPreset() == VICECEL_PRESET_OFF) return;
     const bool inFp = CAM::IS_FIRST_PERSON_CAMERA_ACTIVE(FALSE, FALSE, FALSE) != FALSE;
     g_celApi->beginPedFrame();
-    if (!inFp && (mp.hasCel || mp.hasSss || mp.hasEmissive || mp.alphaMode != 0)) {
+    const bool needsPass = mp.hasCel || mp.hasSss || mp.hasEmissive || mp.alphaMode != 0 ||
+                           mp.clearcoat > 0.04f || mp.pbrSpecular > 0.50f;
+    if (!inFp && needsPass) {
         const Vector3 pos = ENTITY::GET_ENTITY_COORDS(me, TRUE);
         const Vector3 camPos = CAM::GET_FINAL_RENDERED_CAM_COORD();
         const float dx = pos.x - camPos.x, dy = pos.y - camPos.y, dz = pos.z - camPos.z;
@@ -226,6 +228,10 @@ void tickStandalonePlayerMaterials() {
             vicecel::MaterialProfile prof{};
             prof.modelKey = modelKey;
             prof.key = mp.key;
+            prof.shadingModel = mp.shadingModel;
+            prof.pbrSpecular = mp.pbrSpecular;
+            prof.aoStrength = mp.aoStrength;
+            prof.clearcoat = mp.clearcoat;
             prof.alphaMode = mp.alphaMode;
             prof.minOpacity = mp.minOpacity;
             prof.wholeBodyOpacity = mp.wholeBodyOpacity;
@@ -243,6 +249,8 @@ void tickStandalonePlayerMaterials() {
             prof.celRimStrength = mp.celRimStrength;
             prof.outlineStrength = mp.outlineStrength;
             std::memcpy(prof.celShadowTint, mp.celShadowTint, sizeof(prof.celShadowTint));
+            std::memcpy(prof.celRimColor, mp.celRimColor, sizeof(prof.celRimColor));
+            std::memcpy(prof.celOutlineColor, mp.celOutlineColor, sizeof(prof.celOutlineColor));
 
             ViceCelPedRegion reg{};
             if (vicecel::buildPartialPedRegion(prof, hasH, hu, hv, hasT, tu, tv, hasF, fu, fv, dist, charH, fov, reg)) {

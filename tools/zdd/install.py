@@ -160,12 +160,19 @@ def summarize_materials(info):
     emissive_scale = 0.0
     emissive_color = [1.0, 1.0, 1.0]
     has_cel = False
+    has_hybrid = False
+    has_pbr_non_cel = False
     cel_prio = -1
     cel_bands = 3.0
     cel_smooth = 0.08
     cel_rim = 0.0
     cel_outline = 0.0
     cel_shadow = [0.80, 0.76, 0.92]
+    cel_rim_color = [1.0, 0.96, 0.92]
+    cel_outline_color = [0.06, 0.05, 0.08]
+    pbr_specular = 0.20
+    ao_strength = 1.0
+    clearcoat = 0.0
     blend_count = 0
     blend_sum = 0.0
     total_mats = 0
@@ -194,7 +201,14 @@ def summarize_materials(info):
             emissive_scale = e
             if isinstance(v.get("emissiveColor"), list) and len(v["emissiveColor"]) >= 3:
                 emissive_color = [round(float(x), 3) for x in v["emissiveColor"][:3]]
-        if v.get("celEnabled"):
+        pbr_specular = max(pbr_specular, float(v.get("specular", 0.20)))
+        clearcoat = max(clearcoat, float(v.get("clearcoat", 0.0)))
+        if v.get("aoStrength") is not None:
+            ao_strength = min(ao_strength, max(0.0, min(1.0, float(v["aoStrength"]))))
+        sm = str(v.get("shadingModel") or "").lower()
+        if sm == "hybrid":
+            has_hybrid = True
+        if v.get("celEnabled") or sm in ("cel", "hybrid"):
             has_cel = True
             preset_id = str(v.get("preset") or "")
             prio = 3 if preset_id == "cel_skin" else 2 if preset_id == "cel_toon" else 1 if preset_id == "cel_hair" else 0
@@ -204,10 +218,21 @@ def summarize_materials(info):
                 cel_smooth = float(v.get("celSmoothness", cel_smooth))
                 if isinstance(v.get("celShadowTint"), list) and len(v["celShadowTint"]) >= 3:
                     cel_shadow = [round(float(x), 3) for x in v["celShadowTint"][:3]]
+                if isinstance(v.get("celRimColor"), list) and len(v["celRimColor"]) >= 3:
+                    cel_rim_color = [round(float(x), 3) for x in v["celRimColor"][:3]]
+                if isinstance(v.get("celOutlineColor"), list) and len(v["celOutlineColor"]) >= 3:
+                    cel_outline_color = [round(float(x), 3) for x in v["celOutlineColor"][:3]]
             cel_rim = max(cel_rim, float(v.get("celRim", 0.45)))
             cel_outline = max(cel_outline, float(v.get("celOutline", 0.45)))
+        else:
+            has_pbr_non_cel = True
+    shading_model = "hybrid" if (has_hybrid or (has_cel and has_pbr_non_cel and clearcoat > 0.25)) else ("cel" if has_cel else "pbr")
     whole_body_opacity = (blend_sum / blend_count) if (total_mats > 0 and blend_count == total_mats) else 1.0
     return {
+        "shadingModel": shading_model,
+        "pbrSpecular": round(pbr_specular, 3),
+        "aoStrength": round(ao_strength, 3),
+        "clearcoat": round(clearcoat, 3),
         "hasAlpha": alpha_mode != "OPAQUE",
         "alphaMode": alpha_mode,
         "minOpacity": round(min_opacity, 3),
@@ -224,7 +249,9 @@ def summarize_materials(info):
         "celBands": round(cel_bands, 2),
         "celSmoothness": round(cel_smooth, 3),
         "celRim": round(cel_rim, 3),
+        "celRimColor": cel_rim_color,
         "celOutline": round(cel_outline, 3),
+        "celOutlineColor": cel_outline_color,
         "celShadowTint": cel_shadow,
         "presets": mats,
     }

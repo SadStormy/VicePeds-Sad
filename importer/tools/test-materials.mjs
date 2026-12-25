@@ -11,6 +11,7 @@ import { TARGETS } from "../src/skeleton.js";
 import {
   MATERIAL_PRESETS,
   PRESET_LIST,
+  SHADING_MODELS,
   pbrRole,
   supportsAlphaFormat,
   inspectImageAlpha,
@@ -20,6 +21,8 @@ import {
   resolveMaterialPreset,
   serializeMaterials,
   summarizeCharacterMaterials,
+  exportMaterialsJson,
+  importMaterialsJson,
   hexToRgb01,
   rgb01ToHex,
 } from "../src/materialpresets.js";
@@ -46,7 +49,7 @@ check(MATERIAL_PRESETS.cel_hair.celEnabled && MATERIAL_PRESETS.cel_hair.alphaMod
 // 2. Color hex <-> RGB01 helpers.
 check(rgb01ToHex(hexToRgb01("#ff5c38")) === "#ff5c38", "hexToRgb01 / rgb01ToHex roundtrip exact");
 
-// 3. PBR map role classifier (complements materials.js pictureRole without breaking it).
+// 3. PBR map role classifier (including AO & Toon Ramp).
 const roleCases = [
   ["Body_ORM.png", "orm"],
   ["Hero_MetallicRoughness.png", "orm"],
@@ -58,6 +61,9 @@ const roleCases = [
   ["Suit_Glow.png", "emissive"],
   ["Hair_Opacity.png", "alpha"],
   ["Lash_Alpha.png", "alpha"],
+  ["Body_AO.png", "ao"],
+  ["Jacket_Occlusion.png", "ao"],
+  ["Skin_ToonRamp.png", "toon"],
   ["Body_BaseColor.png", ""],
   ["Body_Normal.png", ""],
 ];
@@ -234,8 +240,7 @@ const baseRgb = new THREE.DataTexture(new Uint8Array([220, 180, 140, 255, 220, 1
 const compAlpha = compositeAlphaIntoBaseColor(THREE, { colourTex: baseRgb, alphaTex: alphaDataTex, alphaFromLuma: false, invertAlpha: false });
 check(compAlpha?.image?.data && compAlpha.image.data[3] === 255 && compAlpha.image.data[7] === 64 && compAlpha.image.data[11] === 0, "compositeAlphaIntoBaseColor merges PNG alphaMap into Base Color RGBA");
 
-// 10. Regression tests for Step 3 fixes:
-// (a) Standalone metallic map reads Red channel (data[i]), NOT Blue channel (data[i+2])!
+// 10. Regression tests: standalone metallic red channel, wholeBodyOpacity, auto-guessed presets, unnamed materials.
 const redOnlyMetal = new THREE.DataTexture(new Uint8Array([240, 0, 10, 255, 120, 0, 5, 255, 0, 0, 255, 255, 60, 0, 0, 255]), 2, 2);
 const packedStandaloneMetal = packOrmTexture(THREE, { roughTex: null, metalTex: redOnlyMetal, invertRoughness: false });
 check(
@@ -243,7 +248,6 @@ check(
   "packOrmTexture reads Red channel of standalone metallic map (not Blue channel)",
 );
 
-// (b) wholeBodyOpacity stays 1.0 when only ONE glass/lens part is BLEND, and drops < 1.0 only when ALL parts are BLEND.
 const partialBlendSummary = summarizeCharacterMaterials({
   Body_Skin: { preset: "cel_skin", alphaMode: "OPAQUE", opacity: 1.0, celEnabled: true, celBands: 3, celRim: 0.55, celOutline: 0.45, subsurface: 0.65 },
   Glasses_Lens: { preset: "glass", alphaMode: "BLEND", opacity: 0.35, celEnabled: false },
@@ -262,7 +266,6 @@ const ghostSummary = summarizeCharacterMaterials({
 });
 check(ghostSummary.wholeBodyOpacity === 0.45, "wholeBodyOpacity drops to 0.45 when all materials are translucent BLEND");
 
-// (c) Auto-guessed presets apply to exported StandardMaterial in fit() even with EMPTY overrides map.
 const autoFitSrc = describeSource({ root: gltf.scene, animations: [], fileName: "auto_mat.glb", name: "auto_mat" });
 const autoFirstMat = [].concat(autoFitSrc.meshes[0].material)[0];
 const origName = autoFirstMat.name;
@@ -274,7 +277,6 @@ check(
   "fit() applies auto-guessed cel_hair preset onto exported StandardMaterial even with zero manual overrides",
 );
 
-// (d) Unnamed material (name === '') matches material_0 fallback key consistently in fit().
 autoFirstMat.name = "";
 const origMeshName = autoFitSrc.meshes[0].name;
 autoFitSrc.meshes[0].name = "";
@@ -287,6 +289,59 @@ check(
 );
 autoFirstMat.name = origName;
 autoFitSrc.meshes[0].name = origMeshName;
+
+// 11. Expanded PBR & Hybrid Cel Shading: SHADING_MODELS, normalStrength, aoStrength, clearcoat, celRimColor, celOutlineColor, and JSON Save/Load.
+check(
+  Object.keys(SHADING_MODELS).length === 3 && SHADING_MODELS.pbr && SHADING_MODELS.cel && SHADING_MODELS.hybrid,
+  "SHADING_MODELS registers PBR Realistic, Anime Cel, and Hybrid PBR+Cel",
+);
+const hybridRes = resolveMaterialPreset(mat("CyberArmor"), {
+  preset: "metal",
+  shadingModel: "hybrid",
+  normalStrength: 1.6,
+  aoStrength: 0.75,
+  clearcoat: 0.65,
+  celSmoothness: 0.14,
+  celRimColor: [0.82, 0.90, 1.0],
+  celOutlineColor: [0.08, 0.04, 0.14],
+});
+check(
+  hybridRes.shadingModel === "hybrid" &&
+    hybridRes.celEnabled === true &&
+    hybridRes.normalStrength === 1.6 &&
+    hybridRes.aoStrength === 0.75 &&
+    hybridRes.clearcoat === 0.65 &&
+    hybridRes.celRimColor[2] === 1.0 &&
+    hybridRes.celOutlineColor[2] === 0.14,
+  "resolveMaterialPreset preserves Hybrid shadingModel, normalStrength, aoStrength, clearcoat, and custom Rim/Outline colors",
+);
+
+const gmHybrid = gameMaterial(mat("CyberArmor"), "CyberArmorMesh", hybridRes);
+check(
+  gmHybrid.customProgramCacheKey().includes("cel:true") &&
+    gmHybrid.customProgramCacheKey().includes("hybrid") &&
+    Math.abs(gmHybrid.normalScale.x - 1.6) < 1e-4,
+  "gameMaterial activates Hybrid PBR+Cel GLSL, clearcoat sheen, and scaled normalScale",
+);
+
+const hybridSummary = summarizeCharacterMaterials({ CyberArmor: hybridRes });
+check(
+  hybridSummary.shadingModel === "hybrid" &&
+    hybridSummary.clearcoat === 0.65 &&
+    hybridSummary.aoStrength === 0.75 &&
+    hybridSummary.celRimColor[0] === 0.82 &&
+    hybridSummary.celOutlineColor[2] === 0.14,
+  "summarizeCharacterMaterials emits shadingModel, pbrSpecular, aoStrength, clearcoat, celRimColor, and celOutlineColor",
+);
+
+const matJson = exportMaterialsJson(new Map([["CyberArmor", hybridRes]]));
+const reimportedMats = importMaterialsJson(matJson);
+check(
+  reimportedMats instanceof Map &&
+    reimportedMats.get("CyberArmor")?.shadingModel === "hybrid" &&
+    reimportedMats.get("CyberArmor")?.clearcoat === 0.65,
+  "exportMaterialsJson / importMaterialsJson round-trips expanded PBR & Cel material profiles cleanly",
+);
 
 console.log(bad ? `${bad} failed` : "all good");
 process.exit(bad ? 1 : 0);

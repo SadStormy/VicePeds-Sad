@@ -130,7 +130,7 @@ target_compile_definitions(pacetest PRIVATE NOMINMAX)
 target_compile_options(pacetest PRIVATE /W4 /WX /utf-8)
 add_test(NAME pace COMMAND pacetest)
 
-# Checks the jiggle spring-pendulum physics solver, KawaiiPhysics joints/colliders/XPBD, bone tags, and 64-slot budget.
+# Checks the ViceCloth & VicePhysics solver (Bone Cloth, Mesh Cloth, Spring Bone, tapered colliders, constraints, and 64-slot budget).
 add_executable(jiggletest tests/jiggletest.cpp plugin/src/jiggle.cpp)
 target_include_directories(jiggletest PRIVATE plugin/src)
 target_compile_definitions(jiggletest PRIVATE VP_UNIT_TEST NOMINMAX)

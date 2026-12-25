@@ -17,9 +17,11 @@
 #include "d3d12_pass.h"
 #include "material_loader.h"
 
+#include <cstddef>
+
 namespace {
 
-constexpr const char* kModVersion = "2.0.0";
+constexpr const char* kModVersion = "2.1.0";
 
 using PresentRegFn = int (*)(VhPresentFn, void*);
 using PresentUnregFn = BOOL (*)(int);
@@ -183,7 +185,13 @@ void apiBeginPedFrame() {
 }
 
 void apiSubmitPedRegion(const ViceCelPedRegion* region) {
-    if (g_pass && region && region->size >= sizeof(ViceCelPedRegion)) g_pass->submitPedRegion(*region);
+    constexpr size_t kMinV20Size = offsetof(ViceCelPedRegion, rimColor);
+    if (!g_pass || !region || region->size < kMinV20Size) return;
+    ViceCelPedRegion copy{};
+    const size_t copyBytes = region->size < sizeof(ViceCelPedRegion) ? static_cast<size_t>(region->size) : sizeof(ViceCelPedRegion);
+    std::memcpy(&copy, region, copyBytes);
+    copy.size = static_cast<uint32_t>(copyBytes);
+    g_pass->submitPedRegion(copy);
 }
 
 void apiEndPedFrame() {

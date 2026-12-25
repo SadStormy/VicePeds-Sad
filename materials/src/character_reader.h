@@ -39,6 +39,12 @@ struct ParsedMaterialSummary {
     float celRimStrength = 0.45f;
     float outlineStrength = 0.45f;
     float celShadowTint[3] = {0.80f, 0.76f, 0.92f};
+    float celRimColor[3] = {1.0f, 0.96f, 0.92f};
+    float celOutlineColor[3] = {0.06f, 0.05f, 0.08f};
+    int shadingModel = 0;  // 0=pbr, 1=cel, 2=hybrid
+    float pbrSpecular = 0.20f;
+    float aoStrength = 1.0f;
+    float clearcoat = 0.0f;
     float meanRoughness = 0.85f;
     float meanMetallic = 0.0f;
     int presetCount = 0;
@@ -62,6 +68,9 @@ struct ParsedRigInfo {
     int physicsColliderCount = 0;
     int physicsLinkCount = 0;
     int physicsMode = 0;  // 0=none/legacy, 1=simple, 2=advanced
+    int physicsSchemaVersion = 0;  // 1=v1 array, 2=v2 object, 3=v3 ViceCloth
+    int clothComponentCount = 0;
+    int meshClothNodeCount = 0;
     int arkitCount = 0;
     float fpEyeHeight = 1.68f;
 };

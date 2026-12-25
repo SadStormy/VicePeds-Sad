@@ -1,23 +1,26 @@
-// ViceCel Core Shader v2 (HLSL SM 5.0) — GTA VI Xbox Series S|X (1.0.2.1) / ViceHook D3D12 Frame Pass
+// ViceCel Core Shader v2.1 (HLSL SM 5.0) — GTA VI Xbox Series S|X (1.0.2.1) / ViceHook D3D12 Frame Pass
 // Implements:
-//   1. Cel Shading (Toon / Anime): 256x4 Toon Ramp LUT (t1) + analytic fallback, anime shadow tint,
-//      specular step, directional edge rim light, and depth-attenuated Sobel ink outlines.
-//   2. Subsurface Scattering (Skin SSS): skin-chroma bilateral warm hemoglobin scatter across terminators.
-//   3. Emissive HDR Glow / Bloom: thresholded radial emissive halo respecting per-character tint & boost.
-//   4. Alpha Cutout Edge Refinement: gated silhouette anti-aliasing (zero HUD/world blur in Custom Peds mode).
-//   5. Full SDR (sRGB), Linear RTV, HDR10 (ST.2084 PQ), and scRGB (FP16) swapchain color-space fidelity.
+//   1. Cel Shading (Toon / Anime) & Hybrid PBR+Cel: 256x4 Toon Ramp LUT (t1) + analytic fallback,
+//      per-ped anime shadow tint, specular step, custom Rim Light color, and depth-attenuated Ink Outlines.
+//   2. PBR Clearcoat & Specular Micro-Contrast: energy-conserving grazing Fresnel sheen & specular lift.
+//   3. Subsurface Scattering (Skin SSS): skin-chroma bilateral warm hemoglobin scatter across terminators.
+//   4. Emissive HDR Glow / Bloom: thresholded radial emissive halo respecting per-character tint & boost.
+//   5. Alpha Cutout Edge Refinement: gated silhouette anti-aliasing (zero HUD/world blur in Custom Peds mode).
+//   6. Full SDR (sRGB), Linear RTV, HDR10 (ST.2084 PQ), and scRGB (FP16) swapchain color-space fidelity.
 
 Texture2D<float4> gSceneTex : register(t0);
 Texture2D<float4> gToonRampTex : register(t1);
 SamplerState gLinearClamp : register(s0);
 
 struct PedRegionGPU {
-    float4 rect;          // uMin, vMin, uMax, vMax
-    float4 celParams;     // x=celEnabled, y=celBands, z=celSmoothness, w=celRimStrength
-    float4 shadowOutline; // xyz=celShadowTint, w=outlineStrength
-    float4 sssParams;     // xyz=sssTint, w=sssStrength
-    float4 emissiveParams;// xyz=emissiveTint, w=emissiveBoost
-    float4 extraParams;   // x=depthMeters, y=sssRadius, z=alphaMode, w=alphaEdgeSmooth
+    float4 rect;           // uMin, vMin, uMax, vMax
+    float4 celParams;      // x=celMode (0=PBR,1=Cel,2=Hybrid), y=celBands, z=celSmoothness, w=celRimStrength
+    float4 shadowOutline;  // xyz=celShadowTint, w=outlineStrength
+    float4 sssParams;      // xyz=sssTint, w=sssStrength
+    float4 emissiveParams; // xyz=emissiveTint, w=emissiveBoost
+    float4 extraParams;    // x=depthMeters, y=sssRadius, z=alphaMode, w=alphaEdgeSmooth
+    float4 rimAndSpec;     // xyz=rimColor, w=pbrSpecular
+    float4 outlineAndCoat; // xyz=outlineColor, w=clearcoat
 };
 
 cbuffer ViceCelConstants : register(b0) {
@@ -180,6 +183,8 @@ float4 PSMain(VSOut inp) : SV_TARGET {
     float outlineStrength = gCelParams.w;
     float outlineThresh = gCelShadowTint.w;
     float3 shadowTint = gCelShadowTint.xyz;
+    float3 rimColor = gCelRimColor.xyz;
+    float3 outlineColor = gOutlineColor.xyz;
     float sssStrength = globalOn ? gCelRimColor.w : 0.0;
     float sssRadius = gOutlineColor.w;
     float3 sssTint = gSssTint.xyz;
@@ -187,6 +192,8 @@ float4 PSMain(VSOut inp) : SV_TARGET {
     float3 emissiveTint = float3(1.0, 1.0, 1.0);
     // Gate alphaEdge by globalOn so Custom Peds mode never blurs the world or HUD!
     float alphaEdge = globalOn ? gExtra.y : 0.0;
+    float pbrSpec = 0.0;
+    float clearcoat = 0.0;
 
     // Pick the single strongest / nearest overlapping ped region to prevent cross-ped parameter bleed.
     int bestIdx = -1;
@@ -212,12 +219,16 @@ float4 PSMain(VSOut inp) : SV_TARGET {
         // Attenuate outline strength gently at far camera distances so distant peds stay clean.
         float distFade = saturate(1.18 - reg.extraParams.x * 0.025);
         if (reg.celParams.x > 0.5) {
-            celWeight = max(celWeight, m);
+            // celParams.x == 2.0 denotes Hybrid PBR + Cel (blend 62% anime cel with 38% realistic PBR)
+            float hybridBlend = (reg.celParams.x > 1.5) ? 0.62 : 1.0;
+            celWeight = max(celWeight, m * hybridBlend);
             bands = lerp(bands, reg.celParams.y, m);
             smoothness = lerp(smoothness, reg.celParams.z, m);
             rimStrength = lerp(rimStrength, reg.celParams.w, m);
             shadowTint = lerp(shadowTint, reg.shadowOutline.xyz, m);
             outlineStrength = lerp(outlineStrength, reg.shadowOutline.w * distFade, m);
+            rimColor = lerp(rimColor, reg.rimAndSpec.xyz, m);
+            outlineColor = lerp(outlineColor, reg.outlineAndCoat.xyz, m);
         }
         if (reg.sssParams.w > 0.01) {
             sssStrength = max(sssStrength, reg.sssParams.w * m);
@@ -231,10 +242,13 @@ float4 PSMain(VSOut inp) : SV_TARGET {
         if (reg.extraParams.z >= 0.5) {
             alphaEdge = max(alphaEdge, reg.extraParams.w * m);
         }
+        pbrSpec = max(pbrSpec, reg.rimAndSpec.w * m);
+        clearcoat = max(clearcoat, reg.outlineAndCoat.w * m);
     }
 
     // Exact zero-overhead passthrough for all untouched world & HUD pixels in Custom Peds mode.
-    if (celWeight < 0.005 && sssStrength < 0.005 && emissiveBoost < 0.005 && alphaEdge < 0.005) {
+    if (celWeight < 0.005 && sssStrength < 0.005 && emissiveBoost < 0.005 && alphaEdge < 0.005 &&
+        clearcoat < 0.02 && pbrSpec < 0.45) {
         return raw;
     }
 
@@ -267,6 +281,16 @@ float4 PSMain(VSOut inp) : SV_TARGET {
         result = lerp(result, avg4, blend);
     }
 
+    // PBR Clearcoat grazing sheen & specular micro-contrast (active for glossy/metallic/clearcoat & Hybrid peds).
+    if (clearcoat > 0.02 || pbrSpec > 0.45) {
+        float specPeak = smoothstep(0.42, 0.92, lMC) * max(0.0, pbrSpec - 0.35);
+        result += result * specPeak * 0.24;
+        if (clearcoat > 0.02) {
+            float coatSheen = smoothstep(0.04, 0.24, edgeMag) * (0.35 + 0.65 * smoothstep(0.25, 0.85, brightNeighbor)) * clearcoat;
+            result += float3(1.0, 0.99, 0.98) * coatSheen * 0.28;
+        }
+    }
+
     if (sssStrength > 0.01) {
         float skin = skinLikelihood(result);
         if (skin > 0.02) {
@@ -296,8 +320,8 @@ float4 PSMain(VSOut inp) : SV_TARGET {
     if (celWeight > 0.005) {
         float3 celled = applyCelShading(
             result, max(2.0, bands), smoothness, shadowTint,
-            rimStrength, gCelRimColor.xyz, edgeMag,
-            outlineStrength, outlineThresh, gOutlineColor.xyz, brightNeighbor, gExtra.z);
+            rimStrength, rimColor, edgeMag,
+            outlineStrength, outlineThresh, outlineColor, brightNeighbor, gExtra.z);
         result = lerp(result, celled, celWeight);
     }
 

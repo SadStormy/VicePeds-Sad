@@ -281,6 +281,61 @@ int main() {
     writeFileText(overrideDir / "new_override.json", "{\"lucia\":{\"hasCel\":true,\"celBands\":3.0}}");
     check(reg.checkHotReload(), "checkHotReload detects new material override and triggers live reload");
 
+    // 11. Verify v1.1 ViceMaterials parsing of v3 ViceCloth components + Hybrid PBR+Cel materials directly from .character.
+    {
+        const std::string v3Header = R"({
+          "id": "kuro",
+          "name": "Kuro Cyber",
+          "height": 1.72,
+          "body": "female",
+          "rig": {"target": "female", "height": 1.72, "mappedCount": 48},
+          "physics": {
+            "version": 3,
+            "mode": "advanced",
+            "components": [
+              {"id": "c1", "simType": "bone_cloth", "bones": [{"bone": "Ponytail_Root"}, {"bone": "Ponytail_Mid"}]},
+              {"id": "c2", "simType": "mesh_cloth", "proxyNodes": [
+                {"index": 0, "bone": "", "isFixed": true},
+                {"index": 1, "bone": "BM_Stomach_low", "isFixed": false},
+                {"index": 2, "bone": "BM_Stomach_L_low", "isFixed": false}
+              ], "distanceEdges": [[0,1,0.12],[1,2,0.12]], "bendingTriangles": [[0,1,2,0,0.0,1]]}
+            ],
+            "colliders": [{"name": "Thigh", "type": "capsule", "bone": "SKEL_L_Thigh", "radius": 0.09, "radiusEnd": 0.06, "bound": "outside"}]
+          },
+          "materials": {
+            "shadingModel": "hybrid",
+            "pbrSpecular": 0.82,
+            "aoStrength": 0.90,
+            "clearcoat": 0.55,
+            "hasCel": true,
+            "celBands": 3.0,
+            "celRim": 0.65,
+            "celOutline": 0.45,
+            "celRimColor": [0.85, 0.92, 1.0],
+            "celOutlineColor": [0.08, 0.06, 0.12]
+          }
+        })";
+        const std::vector<uint8_t> v3Blob = buildSyntheticCharacter(2, v3Header, {});
+        const fs::path v3Path = customDir / "Kuro.character";
+        writeFileBytes(v3Path, v3Blob);
+        reg.reload();
+        const uint64_t kuroKey = vicematerials::computeModelKey("csw_kuro_10");
+        ViceMaterialProfileC kuroMat{};
+        kuroMat.size = sizeof(kuroMat);
+        ViceCharacterRigC kuroRig{};
+        kuroRig.size = sizeof(kuroRig);
+        check(reg.findMaterialProfile(kuroKey, kuroMat) &&
+                  kuroMat.shadingModel == 2 && std::fabs(kuroMat.pbrSpecular - 0.82f) < 1e-3f &&
+                  std::fabs(kuroMat.aoStrength - 0.90f) < 1e-3f && std::fabs(kuroMat.clearcoat - 0.55f) < 1e-3f &&
+                  std::fabs(kuroMat.celRimColor[0] - 0.85f) < 1e-3f && std::fabs(kuroMat.celOutlineColor[2] - 0.12f) < 1e-3f,
+              "ViceMaterialProfileC v1.1 exposes Hybrid shadingModel, pbrSpecular, aoStrength, clearcoat, and custom Cel colors");
+        check(reg.getCharacterRigInfo(kuroKey, kuroRig) &&
+                  kuroRig.physicsSchemaVersion == 3 && kuroRig.clothComponentCount == 2 &&
+                  kuroRig.meshClothNodeCount == 3 && kuroRig.physicsBoneCount == 5 &&
+                  kuroRig.physicsLinkCount == 3 && kuroRig.physicsColliderCount == 1,
+              "ViceCharacterRigC v1.1 exposes v3 ViceCloth schemaVersion, componentCount, and meshClothNodeCount");
+    }
+
     fs::remove_all(tmpRoot, ec);
     if (g_fail) {
         std::printf("\n%d materialstest check(s) FAILED\n", g_fail);

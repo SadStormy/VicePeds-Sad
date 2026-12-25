@@ -382,12 +382,21 @@ std::vector<MaterialProfile> parseMaterialsJson(const std::string& s) {
                     if (mp.sssStrength > 0.02f) mp.hasSss = true;
                 } else if (field == "sssRadius" && readNumber(s, i, fv)) mp.sssRadius = clampf(fv, 0.1f, 2.0f);
                 else if (field == "sssTint" && readFloat3(s, i, mp.sssTint)) {
-                } else if (field == "hasCel" && readBool(s, i, bv)) mp.hasCel = bv;
+                } else if (field == "shadingModel" && readString(s, i, sv)) {
+                    if (sv == "cel" || sv == "CEL" || sv == "toon") { mp.shadingModel = 1; mp.hasCel = true; }
+                    else if (sv == "hybrid" || sv == "HYBRID" || sv == "pbr_cel") { mp.shadingModel = 2; mp.hasCel = true; }
+                    else { mp.shadingModel = 0; }
+                } else if (field == "pbrSpecular" && readNumber(s, i, fv)) mp.pbrSpecular = clampf(fv, 0.0f, 1.0f);
+                else if (field == "aoStrength" && readNumber(s, i, fv)) mp.aoStrength = clampf(fv, 0.0f, 1.0f);
+                else if (field == "clearcoat" && readNumber(s, i, fv)) mp.clearcoat = clampf(fv, 0.0f, 1.0f);
+                else if (field == "hasCel" && readBool(s, i, bv)) mp.hasCel = bv;
                 else if (field == "celBands" && readNumber(s, i, fv)) mp.celBands = clampf(fv, 2.0f, 6.0f);
                 else if (field == "celSmoothness" && readNumber(s, i, fv)) mp.celSmoothness = clampf(fv, 0.01f, 0.45f);
                 else if (field == "celRim" && readNumber(s, i, fv)) mp.celRimStrength = clampf(fv, 0.0f, 1.5f);
                 else if (field == "celOutline" && readNumber(s, i, fv)) mp.outlineStrength = clampf(fv, 0.0f, 1.5f);
                 else if (field == "celShadowTint" && readFloat3(s, i, mp.celShadowTint)) {
+                } else if (field == "celRimColor" && readFloat3(s, i, mp.celRimColor)) {
+                } else if (field == "celOutlineColor" && readFloat3(s, i, mp.celOutlineColor)) {
                 } else if (field == "alphaMode" && readString(s, i, sv)) mp.alphaMode = parseAlphaMode(sv);
                 else if (field == "minOpacity" && readNumber(s, i, fv)) mp.minOpacity = clampf(fv, 0.05f, 1.0f);
                 else if (field == "wholeBodyOpacity" && readNumber(s, i, fv)) mp.wholeBodyOpacity = clampf(fv, 0.05f, 1.0f);
@@ -400,6 +409,7 @@ std::vector<MaterialProfile> parseMaterialsJson(const std::string& s) {
                 skipWs(s, i);
                 if (i < s.size() && s[i] == ',') ++i;
             }
+            if (mp.hasCel && mp.shadingModel == 0) mp.shadingModel = 1;
             out.push_back(std::move(mp));
         }
         skipWs(s, i);
@@ -436,7 +446,7 @@ bool buildPedRegion(
     out.uMax = u1;
     out.vMax = v1;
     out.depthMeters = clampf(depthMeters, 0.25f, 80.0f);
-    out.celEnabled = profile.hasCel ? 1 : 0;
+    out.celEnabled = (profile.hasCel || profile.shadingModel == 1 || profile.shadingModel == 2) ? 1 : 0;
     out.celBands = profile.celBands;
     out.celSmoothness = profile.celSmoothness;
     out.celRimStrength = profile.celRimStrength;
@@ -449,6 +459,12 @@ bool buildPedRegion(
     std::memcpy(out.emissiveTint, profile.emissiveColor, sizeof(out.emissiveTint));
     out.alphaMode = profile.alphaMode;
     out.alphaEdgeSmooth = profile.alphaMode == 1 ? 0.65f : 0.25f;
+    std::memcpy(out.rimColor, profile.celRimColor, sizeof(out.rimColor));
+    std::memcpy(out.outlineColor, profile.celOutlineColor, sizeof(out.outlineColor));
+    out.pbrSpecular = clampf(profile.pbrSpecular, 0.0f, 1.0f);
+    out.clearcoat = clampf(profile.clearcoat, 0.0f, 1.0f);
+    out.shadingModel = std::clamp(profile.shadingModel, 0, 2);
+    if (out.celEnabled && out.shadingModel == 0) out.shadingModel = 1;
     return true;
 }
 
@@ -568,12 +584,15 @@ ConstantsGPU packConstantsEx(
     for (int i = 0; i < n; ++i) {
         const ViceCelPedRegion& r = regions[static_cast<size_t>(i)];
         PedRegionGPU& dst = gpu.regions[i];
+        const bool hasExt = (r.size == 0u || r.size >= sizeof(ViceCelPedRegion));
+
         dst.rect[0] = clampf(r.uMin, 0.0f, 1.0f);
         dst.rect[1] = clampf(r.vMin, 0.0f, 1.0f);
         dst.rect[2] = clampf(r.uMax, 0.0f, 1.0f);
         dst.rect[3] = clampf(r.vMax, 0.0f, 1.0f);
 
-        dst.celParams[0] = r.celEnabled ? 1.0f : 0.0f;
+        const int sm = hasExt ? std::clamp(r.shadingModel, 0, 2) : (r.celEnabled ? 1 : 0);
+        dst.celParams[0] = (r.celEnabled || sm == 1 || sm == 2) ? (sm == 2 ? 2.0f : 1.0f) : 0.0f;
         dst.celParams[1] = clampf(r.celBands, 2.0f, 6.0f);
         dst.celParams[2] = clampf(r.celSmoothness, 0.01f, 0.45f);
         dst.celParams[3] = clampf(r.celRimStrength, 0.0f, 1.5f);
@@ -597,6 +616,29 @@ ConstantsGPU packConstantsEx(
         dst.extraParams[1] = clampf(r.sssRadius, 0.1f, 2.0f);
         dst.extraParams[2] = static_cast<float>(std::clamp(r.alphaMode, 0, 2));
         dst.extraParams[3] = clampf(r.alphaEdgeSmooth, 0.0f, 1.0f);
+
+        if (hasExt) {
+            const float rimSum = r.rimColor[0] + r.rimColor[1] + r.rimColor[2];
+            dst.rimAndSpec[0] = rimSum > 1e-4f ? clampf(r.rimColor[0], 0.0f, 2.0f) : c.celRimColor[0];
+            dst.rimAndSpec[1] = rimSum > 1e-4f ? clampf(r.rimColor[1], 0.0f, 2.0f) : c.celRimColor[1];
+            dst.rimAndSpec[2] = rimSum > 1e-4f ? clampf(r.rimColor[2], 0.0f, 2.0f) : c.celRimColor[2];
+            dst.rimAndSpec[3] = clampf(r.pbrSpecular, 0.0f, 1.0f);
+
+            dst.outlineAndCoat[0] = clampf(r.outlineColor[0], 0.0f, 1.0f);
+            dst.outlineAndCoat[1] = clampf(r.outlineColor[1], 0.0f, 1.0f);
+            dst.outlineAndCoat[2] = clampf(r.outlineColor[2], 0.0f, 1.0f);
+            dst.outlineAndCoat[3] = clampf(r.clearcoat, 0.0f, 1.0f);
+        } else {
+            dst.rimAndSpec[0] = c.celRimColor[0];
+            dst.rimAndSpec[1] = c.celRimColor[1];
+            dst.rimAndSpec[2] = c.celRimColor[2];
+            dst.rimAndSpec[3] = 0.0f;
+
+            dst.outlineAndCoat[0] = c.outlineColor[0];
+            dst.outlineAndCoat[1] = c.outlineColor[1];
+            dst.outlineAndCoat[2] = c.outlineColor[2];
+            dst.outlineAndCoat[3] = 0.0f;
+        }
     }
     return gpu;
 }

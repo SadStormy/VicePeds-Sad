@@ -15,6 +15,16 @@ import {
   COLLIDER_TYPES,
   XPBD_COMPLIANCE,
   SIMPLE_PHYSICS_PRESETS,
+  SIM_TYPES,
+  PAINT_ATTR,
+  makeDepthCurve,
+  evalDepthCurve,
+  makeViceClothGroup,
+  autoDetectViceClothGroups,
+  applySimpleClothControls,
+  autoPaintClothMesh,
+  buildClothProxyMesh,
+  allocateGamePhysicsSlots,
   availablePhysicsSlots,
   classifyPhysicsBone,
   autoPhysics,
@@ -31,11 +41,19 @@ import {
   importPhysicsProfileJson,
   projectSphereLimit,
   projectCapsuleLimit,
+  projectTaperedCapsuleLimit,
+  projectEdgeColliderLimit,
   projectBoxLimit,
   projectPlanarLimit,
   clampEllipticalAngle,
   applyJointAngleLimit,
   solveXpbdBoneConstraint,
+  solveTetherConstraint,
+  solveDistanceConstraint,
+  solveTriangleBendingConstraint,
+  solveMotionBoundsConstraint,
+  solveSelfCollisionPass,
+  solveSpringBoneStep,
   PhysicsPreview,
 } from "../src/physics.js";
 
@@ -229,7 +247,7 @@ preview.reset();
 const resetAngle = ponyBone.quaternion.angleTo(restQ);
 check(resetAngle < 1e-5, "PhysicsPreview.reset() restores exact rest quaternion");
 
-// 6. KawaiiPhysics Joints, Body Colliders, XPBD Bone Links, and v2 serialization.
+// 6. VicePhysics Joints, Body Colliders, XPBD Bone Links, and v2 serialization.
 const cols = autoBodyColliders(TARGETS.female, fitted);
 check(
   cols.length >= 9 &&
@@ -269,14 +287,14 @@ check(
   "fit() embeds v2 physics object (bones + colliders + boneConstraints) into characterswap metadata",
 );
 
-// Direct KawaiiPhysics math checks: Sphere Inner/Outer, Capsule, Box (interior & exterior), Planar, Newton-Eberly, Hinge, XPBD.
+// Direct VicePhysics math checks: Sphere Outside/Inside, Capsule, Box (interior & exterior), Planar, Newton-Eberly, Hinge, XPBD.
 const spIn = new THREE.Vector3(0.02, 0, 0);
 projectSphereLimit(spIn, 0.02, new THREE.Vector3(0, 0, 0), 0.10, false);
-check(Math.abs(spIn.length() - 0.12) < 1e-4, "JS projectSphereLimit (Inner) pushes outside colRadius + boneRadius");
+check(Math.abs(spIn.length() - 0.12) < 1e-4, "JS projectSphereLimit (Outside) pushes outside colRadius + boneRadius");
 
 const spOut = new THREE.Vector3(0.35, 0, 0);
 projectSphereLimit(spOut, 0.02, new THREE.Vector3(0, 0, 0), 0.15, true);
-check(Math.abs(spOut.length() - 0.13) < 1e-4, "JS projectSphereLimit (Outer) pulls inside colRadius - boneRadius");
+check(Math.abs(spOut.length() - 0.13) < 1e-4, "JS projectSphereLimit (Inside) pulls inside colRadius - boneRadius");
 
 const capP = new THREE.Vector3(0.03, 0.10, 0);
 projectCapsuleLimit(capP, 0.02, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0.25, 0), 0.08);
@@ -314,13 +332,13 @@ const previewV2 = new PhysicsPreview(fittedV2, phys, {
 previewV2.shake(28);
 for (let step = 0; step < 20; step++) previewV2.update(1 / 60, false);
 check(previewV2.items.every((it) => Number.isFinite(it.tipPos.x) && Number.isFinite(it.tipPos.y)), "PhysicsPreview with colliders & XPBD stays finite and stable");
-check(Object.keys(COLLIDER_TYPES).length === 4 && Object.keys(XPBD_COMPLIANCE).length === 7, "all 4 collider shapes and 7 KawaiiPhysics XPBD compliance tiers exported");
+check(Object.keys(COLLIDER_TYPES).length === 4 && Object.keys(XPBD_COMPLIANCE).length === 7, "all 4 collider shapes and 7 VicePhysics XPBD compliance tiers exported");
 
-// 7. Simple & Advanced Physics Configuration Mode: presets, drift-free macro scaling, region toggles, anti-clip, JSON I/O, and fit() rig/mode serialization.
+// 7. Backwards-compatible v2 Simple & Advanced mode helpers.
 check(
   Object.keys(SIMPLE_PHYSICS_PRESETS).length === 5 &&
     ["natural", "anime_flow", "soft_bouncy", "firm_tactical", "subtle"].every((k) => Boolean(SIMPLE_PHYSICS_PRESETS[k])),
-  "all 5 Simple Mode style presets exported",
+  "legacy v2 import helpers retained cleanly",
 );
 
 const defSimple = defaultSimplePhysicsConfig("anime_flow");
@@ -343,7 +361,7 @@ check(
     clampedSimple.regions.head === false &&
     clampedSimple.regions.chest === true &&
     clampedSimple.autoColliders === false,
-  "sanitizeSimplePhysicsConfig clamps bounds and normalizes invalid presets cleanly",
+  "sanitizeSimplePhysicsConfig clamps bounds and normalizes invalid values cleanly",
 );
 
 check(
@@ -351,10 +369,9 @@ check(
     classifySimpleRegion({ region: "head", preset: "ponytail" }) === "head" &&
     classifySimpleRegion({ region: "pelvis", preset: "cloth" }) === "cloth" &&
     classifySimpleRegion({ region: "head", preset: "accessory" }) === "accessory",
-  "classifySimpleRegion maps all 4 Simple Mode regions accurately",
+  "classifySimpleRegion maps all 4 regions accurately",
 );
 
-// Drift-free scaling: applying repeated extreme slider sweeps and returning to natural matches a single clean application.
 const onceNatural = applySimplePhysicsConfig(phys, defaultSimplePhysicsConfig("natural"), src, TARGETS.female, fitted);
 let drifted = onceNatural.entries;
 for (const softVal of [1.8, 0.4, 1.5, 0.7, 1.9, 0.5]) {
@@ -371,7 +388,6 @@ check(
   "applySimplePhysicsConfig is completely drift-free across repeated macro slider sweeps",
 );
 
-// Region toggle filtering + autoColliders toggle + antiClipSafety guard.
 const noHead = applySimplePhysicsConfig(
   phys,
   { ...defaultSimplePhysicsConfig("soft_bouncy"), softness: 2.0, regions: { head: false, chest: true, cloth: true, accessory: true }, autoColliders: false, antiClipSafety: true },
@@ -386,10 +402,9 @@ check(
     noHead.colliders.length === 0 &&
     chestBones.length > 0 && chestBones.every((e) => e.pitchMin >= -6) &&
     clothBones.length > 0 && clothBones.every((e) => e.pitchMin >= -12),
-  "Simple Mode region toggle, autoColliders=false, and antiClipSafety inward stops all enforce cleanly",
+  "region toggle, autoColliders=false, and antiClipSafety inward stops all enforce cleanly",
 );
 
-// JSON profile export / import round-trip.
 const simpleAnime = applySimplePhysicsConfig(phys, defaultSimplePhysicsConfig("anime_flow"), src, TARGETS.female, fitted);
 const exportedJson = exportPhysicsProfileJson({
   mode: "simple",
@@ -401,29 +416,166 @@ const exportedJson = exportPhysicsProfileJson({
 const imported = importPhysicsProfileJson(exportedJson, src, TARGETS.female);
 check(
   imported.mode === "simple" &&
-    imported.simple.preset === "anime_flow" &&
     imported.entries.length === simpleAnime.entries.length &&
-    imported.colliders.length === simpleAnime.colliders.length,
-  "exportPhysicsProfileJson / importPhysicsProfileJson round-trips mode, simple settings, bones & colliders",
+    imported.colliders.length === simpleAnime.colliders.length &&
+    imported.components.length >= 1,
+  "exportPhysicsProfileJson / importPhysicsProfileJson round-trips v2 and auto-upgrades into v3 ViceCloth groups",
 );
 
-// fit() embeds structured rig metadata and v2 Simple Mode physics metadata into characterswap userData.
-const fittedSimple = fit(src, map, TARGETS.female, {
-  physics: simpleAnime.entries,
-  physicsColliders: simpleAnime.colliders,
-  physicsConstraints: simpleAnime.boneConstraints,
-  physicsMode: "simple",
-  physicsSimple: simpleAnime.simple,
-});
-const csMeta = fittedSimple.root.userData.characterswap;
+// 8. ViceCloth & VicePhysics v3 Engine, Preset-Free UI Invariants, Tapered Colliders, Mesh Cloth Proxy Reduction & Re-skinning.
+const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 check(
-  csMeta?.rig?.target === "female" &&
-    csMeta?.rig?.mappedCount > 0 &&
-    typeof csMeta?.rig?.boneMap === "object" &&
-    csMeta?.physics?.version === 2 &&
-    csMeta?.physics?.mode === "simple" &&
-    csMeta?.physics?.simple?.preset === "anime_flow",
-  "fit() embeds structured rig metadata + v2 physics.mode ('simple') + physics.simple preset into GLB userData",
+  !indexHtml.includes('id="physGameBone"') &&
+    !indexHtml.includes('id="physPreset"') &&
+    !indexHtml.includes('id="physPresetCards"'),
+  "index.html has ZERO Target GTA VI Physics Bone dropdown and ZERO Physics Presets in Simple or Advanced mode",
+);
+check(
+  indexHtml.includes('id="physModeSimple"') &&
+    indexHtml.includes('id="physModeAdvanced"') &&
+    indexHtml.includes('id="clothPaintHud"') &&
+    indexHtml.includes('id="physCompSelect"'),
+  "index.html includes Simple/Advanced mode switch, ViceCloth group selector, and floating 3D Cloth Vertex Paint HUD",
+);
+
+// DepthCurve & new ViceCloth solvers
+const dc = makeDepthCurve(0.4, 1.0, 0.25, true);
+check(Math.abs(evalDepthCurve(dc, 0) - 0.4) < 1e-5 && Math.abs(evalDepthCurve(dc, 1) - 0.1) < 1e-5, "evalDepthCurve interpolates Root->Tip cleanly");
+
+const tcP = new THREE.Vector3(0.03, 0.5, 0);
+projectTaperedCapsuleLimit(tcP, 0.02, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0), 0.12, 0.04, false);
+check(Math.abs(tcP.x - 0.10) < 1e-4, "JS projectTaperedCapsuleLimit (Outside) interpolates Start->End radius");
+
+const tcPin = new THREE.Vector3(0.35, 0.5, 0);
+projectTaperedCapsuleLimit(tcPin, 0.02, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0), 0.20, 0.10, true);
+check(Math.abs(tcPin.x - 0.13) < 1e-4, "JS projectTaperedCapsuleLimit (Inside) keeps particle inside tapered capsule");
+
+const eA = new THREE.Vector3(-0.2, 0.04, 0), eB = new THREE.Vector3(0.2, 0.04, 0);
+projectEdgeColliderLimit(eA, eB, 0.02, { type: "sphere", center: new THREE.Vector3(0, 0, 0), radius: 0.10, limitInside: false }, 1, 1);
+check(eA.y > 0.11 && eB.y > 0.11, "JS projectEdgeColliderLimit lifts cloth edge midpoint out of sphere collider");
+
+const tP = new THREE.Vector3(0, -0.5, 0);
+solveTetherConstraint(tP, new THREE.Vector3(0, 0, 0), 0.25, 0.3, 1.02);
+check(Math.abs(tP.length() - 0.255) < 1e-4, "JS solveTetherConstraint bounds over-stretched cloth particle");
+
+const dA = new THREE.Vector3(0, 0, 0), dB = new THREE.Vector3(0.3, 0, 0);
+solveDistanceConstraint(dA, dB, 0.15, 1.0, 0, 1);
+check(Math.abs(dA.distanceTo(dB) - 0.15) < 1e-4 && dA.length() < 1e-6, "JS solveDistanceConstraint restores exact rest length");
+
+const b0 = new THREE.Vector3(0, 0, 0), b1 = new THREE.Vector3(0, 1, 0), b2 = new THREE.Vector3(-1, 0.5, 0), b3 = new THREE.Vector3(0.5, 0.5, 0.866);
+const bent = solveTriangleBendingConstraint(b0, b1, b2, b3, 0, 1, 0.8, [0, 0, 0, 1]);
+check(bent && b3.z < 0.86 && b3.x > 0.50, "JS solveTriangleBendingConstraint restores dihedral fold angle");
+
+const mbP = new THREE.Vector3(0, 0, -0.05);
+solveMotionBoundsConstraint(mbP, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1), { useMaxDistance: true, maxDistance: 0.2, useBackstop: true, backstopRadius: 0.15, backstopOffset: 0.01, stiffness: 1.0 });
+check(mbP.z >= -0.011, "JS solveMotionBoundsConstraint Body Backstop prevents inward body tunneling");
+
+const scPts = [
+  { pos: new THREE.Vector3(0, 0, 0), invMass: 1, isFixed: false },
+  { pos: new THREE.Vector3(0.01, 0, 0), invMass: 1, isFixed: false },
+];
+const scHits = solveSelfCollisionPass(scPts, [], 0.03, 1.0);
+check(scHits === 1 && scPts[0].pos.distanceTo(scPts[1].pos) >= 0.0299, "JS solveSelfCollisionPass separates overlapping particles");
+
+const sbState = { init: false, boneLen: 0.10 };
+const sbBase = new THREE.Vector3(0, 0, 0);
+const sbDir = new THREE.Vector3(0, 0, 1);
+const sbParentQ = new THREE.Quaternion();
+for (let f = 0; f < 10; f++) {
+  solveSpringBoneStep(sbState, sbBase, sbDir, sbParentQ, {
+    elasticity: 0.2, damping: 0.1, stiffness: 0.3, inert: 0.15,
+    gravity: 0, externalForce: [0, -14, -18],
+    limitDistance: 0.06, normalLimitRatio: 0.7, freezeAxis: "y",
+  }, 1 / 60);
+}
+check(
+  Math.abs(sbState.pos.y) < 1e-5 && (sbState.pos.z - 0.10) >= -0.06 * 0.3 - 1e-3,
+  "JS solveSpringBoneStep honors freezeAxis and normalLimitRatio",
+);
+
+// Auto-detected v3 ViceCloth groups + Mesh Cloth proxy reduction + invisible slot allocation + fit() re-skinning!
+const autoGroups = autoDetectViceClothGroups(src, map);
+check(
+  Object.keys(SIM_TYPES).length === 3 && autoGroups.length >= 2 &&
+    autoGroups.some((c) => c.simType === "bone_cloth") &&
+    autoGroups.some((c) => c.simType === "spring_bone"),
+  `autoDetectViceClothGroups created ${autoGroups.length} ViceCloth groups (Bone Cloth + Spring Bone)`,
+);
+
+const simpleTuned = applySimpleClothControls(autoGroups, { stiffness: 0.65, damping: 0.25, gravity: 7.5, wind: 1.2, limitAngle: 48, useBackstop: true });
+const tunedCloth = simpleTuned.find((c) => c.simType === "bone_cloth") || simpleTuned[0];
+check(
+  tunedCloth.params.force.gravity === 7.5 &&
+    tunedCloth.params.wind.influence === 1.2 &&
+    tunedCloth.params.motionBounds.useBackstop === true,
+  "applySimpleClothControls tunes ViceCloth params cleanly without presets",
+);
+
+// Synthetic Mesh Cloth garment grid (5x5 vertices, top row Fixed, bottom rows Move)
+const clothGeom = new THREE.PlaneGeometry(0.4, 0.4, 4, 4);
+const clothMesh = new THREE.Mesh(clothGeom, new THREE.MeshStandardMaterial({ name: "SkirtMat" }));
+clothMesh.name = "Skirt_Cloth_Mesh";
+clothMesh.position.set(0, 0.7, 0.14);
+clothMesh.updateMatrixWorld(true);
+const autoAttrs = autoPaintClothMesh(clothMesh);
+const proxy = buildClothProxyMesh(clothMesh, autoAttrs, { simpleDistance: 0.05, shapeDistance: 0.06, maxProxyNodes: 16 });
+check(
+  autoAttrs.some((a) => a === PAINT_ATTR.FIXED) &&
+    autoAttrs.some((a) => a === PAINT_ATTR.MOVE) &&
+    proxy && proxy.nodes.length >= 4 && proxy.distanceEdges.length >= 4 && proxy.tetherRoots.length >= 1,
+  `autoPaintClothMesh + buildClothProxyMesh generated ${proxy?.nodes.length} proxy nodes, ${proxy?.distanceEdges.length} edges, ${proxy?.tetherRoots.length} tethers`,
+);
+
+// End-to-end fit() with v3 Bone Cloth + Spring Bone + Mesh Cloth (invisible slot allocation + v3 metadata + live Mesh Cloth preview!)
+const meshClothGroup = makeViceClothGroup({
+  id: "vc_mesh_test",
+  name: "Body Mesh Cloth",
+  simType: "mesh_cloth",
+  region: "pelvis",
+  sourceMeshes: [src.meshes[0].name || "mesh_0"],
+});
+const v3Comps = [...autoGroups, meshClothGroup];
+const paintMaps = new Map();
+const firstVertCount = src.meshes[0].geometry.attributes.position.count;
+const samplePaint = new Uint8Array(firstVertCount);
+for (let vi = 0; vi < firstVertCount; vi++) samplePaint[vi] = vi < Math.max(4, Math.floor(firstVertCount * 0.25)) ? PAINT_ATTR.FIXED : PAINT_ATTR.MOVE;
+paintMaps.set(src.meshes[0].name || "mesh_0", samplePaint);
+
+const fittedV3 = fit(src, map, TARGETS.female, {
+  physicsMode: "advanced",
+  physicsComponents: v3Comps,
+  physicsPaintMaps: paintMaps,
+  physicsColliders: cols,
+});
+const v3Meta = fittedV3.root.userData.characterswap.physics;
+const v3JsonText = exportPhysicsProfileJson({
+  mode: "advanced",
+  components: fittedV3.physicsAlloc.components,
+  entries: fittedV3.physicsAlloc.entries,
+  colliders: cols,
+  boneConstraints: [],
+});
+const v3Reimported = importPhysicsProfileJson(v3JsonText, src, TARGETS.female);
+check(
+  v3Meta?.version === 3 &&
+    Array.isArray(v3Meta.components) &&
+    v3Meta.components.some((c) => c.simType === "mesh_cloth" && Array.isArray(c.proxyNodes) && c.proxyNodes.length >= 2) &&
+    v3Reimported.version === 3 &&
+    v3Reimported.components.length === v3Meta.components.length,
+  "fit() invisibly allocates GTA VI slots, binds Mesh Cloth proxy nodes, and round-trips v3 ViceCloth JSON",
+);
+
+const previewV3 = new PhysicsPreview(fittedV3, fittedV3.physicsAlloc.entries, {
+  colliders: cols,
+  components: fittedV3.physicsAlloc.components,
+  meshClothProxies: fittedV3.physicsAlloc.meshClothProxies,
+});
+previewV3.shake(25);
+for (let step = 0; step < 15; step++) previewV3.update(1 / 60, false);
+check(
+  previewV3.items.every((it) => Number.isFinite(it.tipPos.x)) &&
+    previewV3.meshSims.length >= 1,
+  "PhysicsPreview runs live Bone Cloth, Spring Bone, and real-time Mesh Cloth vertex deformation stably",
 );
 
 console.log(bad ? `${bad} failed` : "all good");

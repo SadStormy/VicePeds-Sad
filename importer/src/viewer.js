@@ -621,8 +621,8 @@ export class Viewer {
     this._physLinkLines = null;
   }
 
-  // Draws translucent 3D wireframes for KawaiiPhysics body colliders (cyan spheres/capsules, amber boxes/planes)
-  // and magenta lines for XPBD bone-to-bone constraint links, updated live every animation frame.
+  // Draws translucent 3D wireframes for VicePhysics body colliders (tapered capsules, spheres, boxes, planes;
+  // cyan/yellow = Outside, magenta = Inside) and pink lines for cloth/XPBD links, updated live every frame.
   setPhysicsOverlay(fitted, colliders = [], boneConstraints = [], opts = {}) {
     this._disposePhysicsOverlay();
     this._physOverlayOpts = {
@@ -637,26 +637,46 @@ export class Viewer {
     group.renderOrder = 8;
     this._physOverlayItems = [];
 
+    const makeTaperedCapsuleGeo = (rA, rB, len) => {
+      const halfL = Math.max(0.005, len * 0.5);
+      if (Math.abs(rA - rB) < 0.001) return new THREE.CapsuleGeometry(rA, halfL * 2, 6, 12);
+      const pts = [];
+      const capSegs = 6;
+      for (let i = 0; i <= capSegs; i++) {
+        const a = -Math.PI * 0.5 + (Math.PI * 0.5 * i) / capSegs;
+        pts.push(new THREE.Vector2(Math.max(0.001, Math.cos(a) * rA), -halfL + Math.sin(a) * rA));
+      }
+      for (let i = 0; i <= capSegs; i++) {
+        const a = (Math.PI * 0.5 * i) / capSegs;
+        pts.push(new THREE.Vector2(Math.max(0.001, Math.cos(a) * rB), halfL + Math.sin(a) * rB));
+      }
+      return new THREE.LatheGeometry(pts, 12);
+    };
+
     if (this._physOverlayOpts.showColliders && colliders?.length) {
       const upY = new THREE.Vector3(0, 1, 0);
       for (const c of colliders) {
         const bone = fitted.bones.get(c.bone);
         if (!bone) continue;
         const selected = c.id && c.id === this._physOverlayOpts.selectedColliderId;
+        const isInside = c.bound === "inside" || !!c.limitOuter;
         const color = selected
           ? 0xff7aa2
-          : c.type === "sphere" || c.type === "capsule"
-            ? (c.limitOuter ? 0xffbf8f : 0x7fd8d0)
-            : 0xffbf8f;
+          : isInside
+            ? 0xe879f9
+            : c.type === "sphere" || c.type === "capsule"
+              ? 0xfacc15
+              : 0x7fd8d0;
         const mat = new THREE.MeshBasicMaterial({
           color,
           wireframe: true,
           transparent: true,
-          opacity: selected ? 0.85 : 0.42,
+          opacity: selected ? 0.88 : 0.44,
           depthTest: false,
         });
         let mesh = null;
         const radius = Math.max(0.01, Number(c.radius) || 0.08);
+        const radiusEnd = Number.isFinite(Number(c.radiusEnd)) ? Math.max(0.01, Number(c.radiusEnd)) : radius;
         const len = Math.max(0, Number(c.length) || 0);
         const axis = new THREE.Vector3(...(c.axis || [0, 1, 0])).normalize();
         const localAlignQ = new THREE.Quaternion().setFromUnitVectors(upY, axis.lengthSq() > 1e-6 ? axis : upY);
@@ -664,14 +684,14 @@ export class Viewer {
         if (c.type === "sphere") {
           mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 14, 10), mat);
         } else if (c.type === "capsule") {
-          mesh = new THREE.Mesh(new THREE.CapsuleGeometry(radius, Math.max(0.01, len), 6, 12), mat);
+          mesh = new THREE.Mesh(makeTaperedCapsuleGeo(radius, radiusEnd, len), mat);
         } else if (c.type === "box") {
           const ex = c.extent || [0.1, 0.1, 0.1];
           mesh = new THREE.Mesh(new THREE.BoxGeometry(ex[0] * 2, ex[1] * 2, ex[2] * 2), mat);
           localAlignQ.identity();
         } else if (c.type === "planar") {
           const planeGeo = new THREE.PlaneGeometry(0.45, 0.45, 4, 4);
-          planeGeo.rotateX(-Math.PI / 2); // plane normal aligns with +Y before localAlignQ rotates +Y -> axis
+          planeGeo.rotateX(-Math.PI / 2);
           mesh = new THREE.Mesh(planeGeo, mat);
         }
         if (!mesh) {

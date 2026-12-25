@@ -129,12 +129,31 @@ def _read_cs_meta(glb_path):
 
 
 def read_protected_bones(glb_path):
-    """Read GTA VI physics, 19-bone ARKit facial, and Hand/Finger/Foot/Toe IK bone names from a fitted GLB."""
+    """Read GTA VI physics (v1 list, v2 object, v3 ViceCloth components + Mesh Cloth proxy nodes),
+    19-bone ARKit facial, and Hand/Finger/Foot/Toe IK bone names from a fitted GLB."""
     cs = _read_cs_meta(glb_path)
     keep = set(PROTECTED_IK_BONES)
-    for entry in cs.get("physics") or []:
-        if isinstance(entry, dict) and entry.get("bone"):
-            keep.add(entry["bone"])
+    phys = cs.get("physics")
+    if isinstance(phys, list):
+        for entry in phys:
+            if isinstance(entry, dict) and entry.get("bone"):
+                keep.add(entry["bone"])
+    elif isinstance(phys, dict):
+        for entry in phys.get("bones") or []:
+            if isinstance(entry, dict) and entry.get("bone"):
+                keep.add(entry["bone"])
+        for comp in phys.get("components") or []:
+            if not isinstance(comp, dict):
+                continue
+            for b in comp.get("bones") or []:
+                if isinstance(b, dict) and b.get("bone"):
+                    keep.add(b["bone"])
+            for pn in comp.get("proxyNodes") or []:
+                if isinstance(pn, dict):
+                    if pn.get("bone"):
+                        keep.add(pn["bone"])
+                    if pn.get("driverBone"):
+                        keep.add(pn["driverBone"])
     facial = cs.get("facial") or {}
     if isinstance(facial, dict):
         for b in facial.get("bones") or []:

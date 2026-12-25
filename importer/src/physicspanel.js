@@ -1,911 +1,1007 @@
-// The Physics & Joints panel with dual Simple & Advanced Physics Configuration Modes:
-// - Simple Mode: 1-click Auto-Setup, 5 archetype presets, 4 body region toggles, 4 drift-free master
-//   macro dials (Bounciness, Softness, Gravity, Wind), and Auto Anti-Clip Shield / XPBD Cohesion switches.
-// - Advanced Mode: Full KawaiiPhysics per-bone joint angle limits, live search + region filter,
-//   anatomical Body Colliders, XPBD Bone-to-Bone Links, L<->R mirroring, and JSON profile Export/Import.
+// VicePhysics & Cloth Panel (Simple Mode & Advanced Mode + 3D Cloth Vertex Paint HUD):
+// - Simple Mode: Active Bone Cloth / Mesh Cloth / Spring Bone groups + direct Core Physics sliders
+//   & anti-clip switches (NO hardcoded physics presets, NO Target GTA VI Physics Bone dropdown).
+// - Advanced Mode: Full ViceCloth & Spring Bone parameter inspector with inline green Root->Tip Depth Curves,
+//   Root/Excluded source bone lists (GTA VI bone slots are allocated 100% automatically & invisibly),
+//   Mesh Cloth proxy reduction + interactive 3D Move/Fixed/Ignore Cloth Vertex Paint HUD, Tapered Colliders
+//   (Outside / Inside), and Save / Load JSON profiles.
 import {
-  RUNTIME_ACTIVE_SLOT_BUDGET,
-  PHYSICS_PRESETS,
-  SIMPLE_PHYSICS_PRESETS,
-  JOINT_TYPES,
+  SIM_TYPES,
+  CONNECTION_MODES,
+  NORMAL_AXES,
+  FREEZE_AXES,
+  COLLIDER_MODES,
+  SELF_COLLISION_MODES,
   COLLIDER_TYPES,
-  XPBD_COMPLIANCE,
   COLLIDER_DRIVING_BONES,
-  availablePhysicsSlots,
-  autoPhysics,
-  autoBodyColliders,
-  autoBoneConstraints,
+  PAINT_ATTR,
+  RUNTIME_ACTIVE_SLOT_BUDGET,
+  makeViceClothGroup,
   makeBodyCollider,
-  linkPhysicsChains,
-  makePhysicsEntry,
-  mirrorPhysicsEntry,
-  defaultSimplePhysicsConfig,
-  sanitizeSimplePhysicsConfig,
-  classifySimpleRegion,
-  applySimplePhysicsConfig,
+  autoDetectViceClothGroups,
+  autoBodyColliders,
+  autoPaintClothMesh,
+  buildClothProxyMesh,
+  applySimpleClothControls,
   exportPhysicsProfileJson,
   importPhysicsProfileJson,
 } from "./physics.js";
+import { ClothPainter } from "./clothpaint.js";
 
 const $ = (id) => document.getElementById(id);
-const WIDTH = 372;
 
-const SIMPLE_REGION_META = [
-  { id: "head", label: "Hair & Head" },
-  { id: "chest", label: "Chest / Bust" },
-  { id: "cloth", label: "Skirt & Cloth" },
-  { id: "accessory", label: "Accessories" },
-];
+const SIMPLE_DEFAULT_CONTROLS = {
+  gravity: 5.0,
+  damping: 0.06,
+  stiffness: 0.18,
+  inertia: 0.78,
+  limitAngle: 55,
+  wind: 0.80,
+  autoColliders: true,
+  useBackstop: true,
+  useCohesion: true,
+  useSelfCollision: false,
+};
 
-// ctx: {
-//   viewer, source(), target(), fitted(), map(),
-//   mode(), setMode(m),
-//   simpleConfig(), setSimpleConfig(cfg),
-//   baseEntries(), setBaseEntries(list),
-//   advancedEdited(), setAdvancedEdited(on),
-//   entries(), setEntries(list, { fromSimple? }),
-//   colliders(), setColliders(list, { fromSimple? }),
-//   constraints(), setConstraints(list, { fromSimple? }),
-//   applyAll({ entries, colliders, constraints, simple, mode, advancedEdited }),
-//   shake(), setWind?(on), resetPose?(), status(text, isError, isOk), before(), closed()
-// }
+function renderDepthCurveSvg(svgEl, curve) {
+  if (!svgEl) return;
+  const use = !!curve?.useCurve;
+  const s = Number.isFinite(Number(curve?.start)) ? Math.max(0, Math.min(2, Number(curve.start))) : 1.0;
+  const e = Number.isFinite(Number(curve?.end)) ? Math.max(0, Math.min(2, Number(curve.end))) : 1.0;
+  const y0 = 16 - (use ? Math.min(1, s * 0.5) : 0.5) * 14;
+  const y1 = 16 - (use ? Math.min(1, e * 0.5) : 0.5) * 14;
+  const stroke = use ? "#4ade80" : "#6b5f7a";
+  svgEl.innerHTML = `<path d="M 2 ${y0.toFixed(1)} L 40 ${y1.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round"/>`;
+}
+
 export function physicsPanel(ctx) {
-  const { viewer } = ctx;
-  const panel = { shown: false };
-  let tab = "bones"; // "bones" | "cols" | "links"
-  let chosen = -1;
-  let chosenCol = -1;
-  let chosenLink = -1;
-  let filterRegion = "all";
-  let searchQuery = "";
+  const panel = $("physPanel");
+  const paintHud = $("clothPaintHud");
+  let shown = false;
+  let activeTab = "params"; // "params" | "setup" | "cols"
+  let selectedCompIdx = 0;
+  let selectedColIdx = -1;
   let windOn = false;
   let showCols = true;
   let showLinks = true;
+  let simpleControls = { ...SIMPLE_DEFAULT_CONTROLS };
 
-  function make(tag, cls, text) {
-    const el = document.createElement(tag);
-    if (cls) el.className = cls;
-    if (text !== undefined) el.textContent = text;
-    return el;
-  }
+  const painter = new ClothPainter(ctx.viewer, {
+    onChange(meshName, attrs) {
+      ctx.setPaintMap(meshName, attrs);
+      updatePaintStats();
+      updateMeshStats();
+    },
+    onExit() {
+      paintHud.classList.add("hidden");
+      ctx.status("Exited Cloth Vertex Paint.");
+    },
+  });
 
-  function currentMode() {
-    return ctx.mode?.() === "advanced" ? "advanced" : "simple";
-  }
+  // Populate static selects once
+  const fillSelect = (id, dict) => {
+    const el = $(id);
+    if (!el) return;
+    el.replaceChildren(...Object.values(dict).map((v) => new Option(v.label, v.id)));
+  };
+  fillSelect("vcSimType", SIM_TYPES);
+  fillSelect("vcConnMode", CONNECTION_MODES);
+  fillSelect("vcNormalAxis", NORMAL_AXES);
+  fillSelect("vcSpringFreeze", FREEZE_AXES);
+  fillSelect("vcColMode", COLLIDER_MODES);
+  fillSelect("vcSelfColMode", SELF_COLLISION_MODES);
+  fillSelect("physColType", COLLIDER_TYPES);
+  $("physColBone").replaceChildren(...COLLIDER_DRIVING_BONES.map((n) => new Option(n, n)));
 
-  function currentSimple() {
-    return sanitizeSimplePhysicsConfig(ctx.simpleConfig?.());
-  }
+  const currentMode = () => (ctx.mode?.() === "advanced" ? "advanced" : "simple");
+  const getComps = () => ctx.components?.() || [];
+  const getCols = () => ctx.colliders?.() || [];
+  const getSelComp = () => {
+    const comps = getComps();
+    if (!comps.length) return null;
+    if (selectedCompIdx < 0 || selectedCompIdx >= comps.length) selectedCompIdx = 0;
+    return comps[selectedCompIdx];
+  };
 
-  function ensureBasePool() {
-    const base = ctx.baseEntries?.() || [];
-    if (base.length) return base;
-    const active = ctx.entries?.() || [];
-    if (active.length) {
-      ctx.setBaseEntries?.(active);
-      return active;
-    }
-    const src = ctx.source();
-    if (!src?.bones?.length) return [];
-    const found = autoPhysics(src, ctx.map(), ctx.target());
-    ctx.setBaseEntries?.(found);
-    return found;
-  }
-
-  function applySimple(nextSimple, announce = null) {
-    const src = ctx.source();
-    const target = ctx.target();
-    if (!src?.bones?.length) return;
-    const pool = ensureBasePool();
-    const res = applySimplePhysicsConfig(pool, nextSimple, src, target, ctx.fitted?.());
-    ctx.applyAll({
-      mode: "simple",
-      simple: res.simple,
-      entries: res.entries,
-      colliders: res.colliders,
-      constraints: res.boneConstraints,
-      advancedEdited: false,
+  function getMeshList() {
+    const out = [];
+    const seen = new Set();
+    const root = ctx.fitted()?.root || ctx.source()?.root;
+    root?.traverse?.((o) => {
+      if ((o.isMesh || o.isSkinnedMesh) && o.geometry?.attributes?.position) {
+        const name = o.name || `mesh_${out.length}`;
+        if (!seen.has(name)) {
+          seen.add(name);
+          out.push({ name, mesh: o });
+        }
+      }
     });
-    render();
-    if (announce) ctx.status(announce, false, true);
+    return out;
   }
 
-  function syncOverlay() {
-    if (!panel.shown) {
-      viewer.setPhysicsOverlay?.(null, [], [], { showColliders: false, showLinks: false });
-      return;
-    }
-    const cols = ctx.colliders?.() || [];
+  function findMeshByName(name) {
+    return getMeshList().find((m) => m.name === name)?.mesh || null;
+  }
+
+  function updateOverlay() {
+    const fitted = ctx.fitted();
+    const cols = getCols();
+    const selColId = selectedColIdx >= 0 && cols[selectedColIdx] ? cols[selectedColIdx].id : "";
     const links = ctx.constraints?.() || [];
-    const selId = currentMode() === "advanced" && tab === "cols" && chosenCol >= 0 && cols[chosenCol] ? cols[chosenCol].id : "";
-    viewer.setPhysicsOverlay?.(ctx.fitted?.(), cols, links, {
-      showColliders: showCols,
-      showLinks,
-      selectedColliderId: selId,
+    ctx.viewer.setPhysicsOverlay(fitted, cols, links, {
+      showColliders: shown && showCols,
+      showLinks: shown && showLinks,
+      selectedColliderId: selColId,
     });
   }
 
-  function renderSimple(src, entries, cols, links) {
-    const simple = currentSimple();
-    const pool = (ctx.baseEntries?.() || []).length ? ctx.baseEntries() : entries;
-    const hasSrc = !!src?.bones?.length;
-
-    $("physSimpleAuto").disabled = !hasSrc;
-    $("physSimpleOff").disabled = !entries.length && !cols.length && !links.length;
-
-    const advEdited = !!ctx.advancedEdited?.();
-    $("physSimpleNotice").classList.toggle("hidden", !advEdited);
-
-    // 1. Style Preset Cards
-    const presetGrid = $("physPresetCards");
-    presetGrid.replaceChildren(...Object.values(SIMPLE_PHYSICS_PRESETS).map((p) => {
-      const btn = make("button", `physpreset${simple.preset === p.id ? " on" : ""}`);
-      btn.type = "button";
-      btn.append(make("b", "", p.label), make("small", "", p.summary));
-      btn.disabled = !hasSrc;
-      btn.onclick = () => {
-        const next = {
-          ...simple,
-          preset: p.id,
-          bounciness: p.bounciness,
-          softness: p.softness,
-          gravity: p.gravity,
-          wind: p.wind,
-          autoColliders: p.autoColliders,
-          clothCohesion: p.clothCohesion,
-          antiClipSafety: p.antiClipSafety,
-        };
-        applySimple(next, `Applied "${p.label}" physics preset (${entries.length || pool.length} bone pool).`);
-      };
-      return btn;
-    }));
-
-    // 2. Body Region Toggle Chips with live counts from the character's detected bone pool
-    const counts = { head: 0, chest: 0, cloth: 0, accessory: 0 };
-    for (const e of pool) counts[classifySimpleRegion(e)]++;
-    const regGrid = $("physRegionToggles");
-    regGrid.replaceChildren(...SIMPLE_REGION_META.map((r) => {
-      const on = !!simple.regions[r.id];
-      const count = counts[r.id] || 0;
-      const chip = make("button", `physreg${on && count > 0 ? " on" : ""}`);
-      chip.type = "button";
-      chip.disabled = !hasSrc;
-      chip.title = count ? `Toggle ${r.label} dynamic bones (${count} detected)` : `No ${r.label} bones detected on this model`;
-      chip.append(make("span", "dot"), make("span", "", r.label), make("span", "cnt", `${count}`));
-      chip.onclick = () => {
-        const next = {
-          ...simple,
-          regions: { ...simple.regions, [r.id]: !on },
-        };
-        applySimple(next, `${!on ? "Enabled" : "Disabled"} ${r.label} physics.`);
-      };
-      return chip;
-    }));
-
-    // 3. Master Macro Dials (4 intuitive percentage sliders, drift-free)
-    const bindMacro = (id, key) => {
-      const inp = $(id), val = $(id + "Val");
-      if (!inp || !val) return;
-      const pct = Math.round((Number(simple[key]) || 0) * 100);
-      inp.disabled = !hasSrc;
-      inp.value = String(pct);
-      val.textContent = `${pct}%`;
-      inp.oninput = () => {
-        const p = Number(inp.value);
-        val.textContent = `${p}%`;
-        applySimple({ ...currentSimple(), [key]: +(p / 100).toFixed(2) });
-      };
-    };
-    bindMacro("physSimpleBounce", "bounciness");
-    bindMacro("physSimpleSoft", "softness");
-    bindMacro("physSimpleGrav", "gravity");
-    bindMacro("physSimpleWind", "wind");
-
-    // 4. Smart Protection & Cohesion Switches
-    const bindCheck = (id, key, label) => {
-      const el = $(id);
-      if (!el) return;
-      el.disabled = !hasSrc;
-      el.checked = !!simple[key];
-      el.onchange = () => {
-        const on = el.checked;
-        if (key === "autoColliders" && on) showCols = true;
-        if (key === "clothCohesion" && on) showLinks = true;
-        applySimple({ ...currentSimple(), [key]: on }, `${label} ${on ? "enabled" : "disabled"}.`);
-      };
-    };
-    bindCheck("physSimpleAutoCols", "autoColliders", "Anti-Clip Body Shield");
-    bindCheck("physSimpleCohesion", "clothCohesion", "Skirt & Cloth XPBD Cohesion");
-    bindCheck("physSimpleSafeClip", "antiClipSafety", "Safe Inward Clip Stops");
-
-    $("physSimpleSummary").textContent = !hasSrc
-      ? "Load a rigged model to configure Simple Physics."
-      : entries.length
-        ? `Active: ${entries.length} bone${entries.length === 1 ? "" : "s"}, ${cols.length} body collider${cols.length === 1 ? "" : "s"}, ${links.length} XPBD cloth link${links.length === 1 ? "" : "s"}. Switch to Advanced Mode for per-bone fine-tuning.`
-        : "No dynamic bones active. Press Auto-Setup All or switch to Advanced Mode to map bones manually.";
+  function commitComponents(nextComps, extraCols = null) {
+    if (extraCols !== null) {
+      ctx.applyAll({ components: nextComps, colliders: extraCols });
+    } else {
+      ctx.setComponents(nextComps);
+    }
+    refresh();
   }
 
-  function renderTabs(entries, cols, links) {
-    $("physTabBtnBones").textContent = `Bones (${entries.length})`;
-    $("physTabBtnCols").textContent = `Colliders (${cols.length})`;
-    $("physTabBtnLinks").textContent = `XPBD (${links.length})`;
-    $("physTabBtnBones").classList.toggle("on", tab === "bones");
-    $("physTabBtnCols").classList.toggle("on", tab === "cols");
-    $("physTabBtnLinks").classList.toggle("on", tab === "links");
-    $("physTabBones").classList.toggle("hidden", tab !== "bones");
-    $("physTabCols").classList.toggle("hidden", tab !== "cols");
-    $("physTabLinks").classList.toggle("hidden", tab !== "links");
+  function updateSelectedComp(mutator) {
+    const comps = getComps();
+    const cur = getSelComp();
+    if (!cur) return;
+    const copy = structuredClone(cur);
+    mutator(copy);
+    const next = comps.map((c, i) => (i === selectedCompIdx ? copy : c));
+    commitComponents(next);
   }
 
-  function renderBones(src, target, entries) {
-    const slots = availablePhysicsSlots(target, { includeOverflow: true });
-    $("physAuto").disabled = !src?.bones?.length;
-    $("physClear").disabled = !entries.length;
-    $("physAdd").disabled = !src?.bones?.length || entries.length >= slots.length;
-    $("physExportJson").disabled = !entries.length;
-    $("physImportJson").disabled = !src?.bones?.length;
+  // ---- Floating 3D Cloth Vertex Paint HUD ----
+  function updatePaintStats() {
+    const s = painter.stats();
+    $("paintHudStats").textContent = `${s.move} Move · ${s.fixed} Fixed`;
+  }
 
-    const listEl = $("physList");
-    if (!entries.length) {
-      listEl.replaceChildren(make("div", "say", src?.bones?.length
-        ? "No dynamic physics bones mapped. Press Auto-detect or + Add bone."
-        : "Load a rigged model first."));
-      $("physEdit").classList.add("hidden");
+  function startPaintingForComponent(comp) {
+    if (!comp || comp.simType !== "mesh_cloth") return;
+    const meshes = getMeshList();
+    if (!meshes.length) {
+      ctx.status("Fit the character first to paint Mesh Cloth vertices.", true);
       return;
     }
-    if (chosen >= entries.length) chosen = entries.length - 1;
+    const meshName = comp.sourceMeshes[0] || meshes[0].name;
+    const mesh = findMeshByName(meshName) || meshes[0].mesh;
+    if (!mesh) return;
+    let attrs = ctx.paintMaps?.()?.get(mesh.name || meshName);
+    if (!attrs) {
+      attrs = autoPaintClothMesh(mesh);
+      ctx.setPaintMap(mesh.name || meshName, attrs);
+    }
+    painter.start(mesh, attrs, comp.params.reduction);
+    paintHud.classList.remove("hidden");
+    updatePaintStats();
+    ctx.status(`Painting "${mesh.name || meshName}" — Left-drag to paint, Alt-drag or right-drag to orbit.`);
+  }
 
-    const q = searchQuery.trim().toLowerCase();
-    const visibleIndices = entries
-      .map((e, idx) => ({ e, idx }))
-      .filter(({ e }) => {
-        if (filterRegion !== "all" && (e.region || "torso") !== filterRegion) return false;
-        if (!q) return true;
-        return (e.sourceName || "").toLowerCase().includes(q) || (e.gameBone || "").toLowerCase().includes(q);
-      });
+  function stopPainting() {
+    if (painter.active) painter.stop();
+    paintHud.classList.add("hidden");
+  }
 
-    if (!visibleIndices.length) {
-      listEl.replaceChildren(make("div", "say", "No mapped bones match this search/region filter."));
+  $("paintPointSize").oninput = () => {
+    const v = Number($("paintPointSize").value);
+    $("paintPointSizeVal").textContent = v.toFixed(3);
+    painter.setSettings({ drawPointSize: v });
+  };
+  $("paintBrushSize").oninput = () => {
+    const v = Number($("paintBrushSize").value);
+    $("paintBrushSizeVal").textContent = v.toFixed(3);
+    painter.setSettings({ brushSize: v });
+  };
+  $("paintShowShape").onchange = () => painter.setSettings({ showShape: $("paintShowShape").checked });
+  $("paintBackface").onchange = () => painter.setSettings({ backfaceCulling: $("paintBackface").checked });
+  $("paintZTest").onchange = () => painter.setSettings({ zTest: $("paintZTest").checked });
+
+  const setPaintModeBtn = (attr) => {
+    painter.setSettings({ paintAttr: attr });
+    $("paintModeMove").classList.toggle("on", attr === PAINT_ATTR.MOVE);
+    $("paintModeFixed").classList.toggle("on", attr === PAINT_ATTR.FIXED);
+    $("paintModeIgnore").classList.toggle("on", attr === PAINT_ATTR.IGNORE);
+  };
+  $("paintModeMove").onclick = () => setPaintModeBtn(PAINT_ATTR.MOVE);
+  $("paintModeFixed").onclick = () => setPaintModeBtn(PAINT_ATTR.FIXED);
+  $("paintModeIgnore").onclick = () => setPaintModeBtn(PAINT_ATTR.IGNORE);
+  $("paintAutoSeam").onclick = () => painter.autoSeam(0.22);
+  $("paintUndo").onclick = () => {
+    if (painter.undo()) updatePaintStats();
+  };
+  $("paintExit").onclick = () => stopPainting();
+
+  // ---- Simple Mode rendering & wiring (preset-free, zero Target GTA VI bones) ----
+  function syncSimpleControlLabels() {
+    $("physSimpleGrav").value = String(simpleControls.gravity);
+    $("physSimpleGravVal").textContent = simpleControls.gravity.toFixed(1);
+    $("physSimpleDamp").value = String(simpleControls.damping);
+    $("physSimpleDampVal").textContent = simpleControls.damping.toFixed(2);
+    $("physSimpleStiff").value = String(simpleControls.stiffness);
+    $("physSimpleStiffVal").textContent = simpleControls.stiffness.toFixed(2);
+    $("physSimpleInertia").value = String(simpleControls.inertia);
+    $("physSimpleInertiaVal").textContent = simpleControls.inertia.toFixed(2);
+    $("physSimpleAngle").value = String(simpleControls.limitAngle);
+    $("physSimpleAngleVal").textContent = `${Math.round(simpleControls.limitAngle)}°`;
+    $("physSimpleWind").value = String(simpleControls.wind);
+    $("physSimpleWindVal").textContent = simpleControls.wind.toFixed(2);
+    $("physSimpleAutoCols").checked = !!simpleControls.autoColliders;
+    $("physSimpleBackstop").checked = !!simpleControls.useBackstop;
+    $("physSimpleCohesion").checked = !!simpleControls.useCohesion;
+    $("physSimpleSelfCol").checked = !!simpleControls.useSelfCollision;
+  }
+
+  function applySimpleDials() {
+    const nextComps = applySimpleClothControls(getComps(), simpleControls);
+    const target = ctx.target();
+    const fitted = ctx.fitted();
+    const nextCols = simpleControls.autoColliders && nextComps.length && target
+      ? (getCols().length ? getCols() : autoBodyColliders(target, fitted))
+      : (simpleControls.autoColliders ? getCols() : []);
+    commitComponents(nextComps, nextCols);
+  }
+
+  function renderSimpleMode() {
+    const comps = getComps();
+    const cols = getCols();
+    const entries = ctx.entries?.() || [];
+    const listEl = $("physSimpleCompList");
+    $("physSimpleGroupCount").textContent = `${comps.length} group${comps.length === 1 ? "" : "s"}`;
+
+    if (!comps.length) {
+      listEl.innerHTML = `<p style="padding:4px 2px">No active simulation groups. Click <b>Auto-Detect Chains</b> or <b>+ Mesh Cloth</b> above.</p>`;
     } else {
-      listEl.replaceChildren(...visibleIndices.map(({ e, idx }) => {
-        const row = make("button", `part${idx === chosen ? " sel" : ""}`);
-        const dot = make("span", `pdot ${e.region || "torso"}`);
-        const txt = make("span", "text");
-        const preset = PHYSICS_PRESETS[e.preset]?.label?.split(" (")[0] || e.preset;
-        const jTag = JOINT_TYPES[e.jointType]?.id && e.jointType !== "ball" ? ` · ${e.jointType}` : "";
-        const depthTag = e.chainDepth > 0 ? ` · L${e.chainDepth}` : "";
-        txt.append(make("b", "", e.sourceName), make("small", "", `${e.gameBone} · ${preset}${jTag}${depthTag}`));
-        row.append(dot, txt);
-        row.onclick = () => {
-          chosen = chosen === idx ? -1 : idx;
-          render();
+      listEl.replaceChildren(...comps.map((c, idx) => {
+        const row = document.createElement("div");
+        row.className = "vccomp";
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = c.enabled !== false;
+        chk.onchange = () => {
+          const next = comps.map((x, i) => (i === idx ? { ...x, enabled: chk.checked } : x));
+          commitComponents(next);
         };
-        row.onpointerenter = () => viewer.mark(src?.bones?.[e.sourceIndex] || null, e.gameBone);
-        row.onpointerleave = () => viewer.mark(null, null);
+        const nm = document.createElement("span");
+        nm.className = "vcname";
+        nm.textContent = c.name;
+        const badge = document.createElement("span");
+        badge.className = `vcbadge ${c.simType}`;
+        badge.textContent = SIM_TYPES[c.simType]?.label || c.simType;
+
+        row.append(chk, nm, badge);
+        if (c.simType === "mesh_cloth") {
+          const paintBtn = document.createElement("button");
+          paintBtn.type = "button";
+          paintBtn.textContent = "Paint";
+          paintBtn.onclick = () => {
+            selectedCompIdx = idx;
+            startPaintingForComponent(c);
+          };
+          row.append(paintBtn);
+        }
+        const del = document.createElement("button");
+        del.type = "button";
+        del.textContent = "✕";
+        del.title = "Remove group";
+        del.onclick = () => {
+          const next = comps.filter((_, i) => i !== idx);
+          commitComponents(next);
+        };
+        row.append(del);
         return row;
       }));
     }
 
-    const ed = $("physEdit");
-    const cur = chosen >= 0 ? entries[chosen] : null;
-    ed.classList.toggle("hidden", !cur);
-    if (!cur) return;
-
-    $("physEditName").textContent = cur.sourceName;
-
-    const usedElsewhere = new Set(entries.filter((_, i) => i !== chosen).map((x) => x.gameBone));
-    const boneSel = $("physGameBone");
-    boneSel.replaceChildren(...slots.map((s) => {
-      const o = new Option(`${s.label} (${s.game})`, s.game);
-      o.disabled = usedElsewhere.has(s.game);
-      return o;
-    }));
-    boneSel.value = cur.gameBone;
-    boneSel.onchange = () => {
-      const next = linkPhysicsChains(src, entries.map((x, i) => (i === chosen ? { ...x, gameBone: boneSel.value } : x)));
-      ctx.setEntries(next);
-      render();
-    };
-
-    const presetSel = $("physPreset");
-    presetSel.replaceChildren(...Object.values(PHYSICS_PRESETS).map((p) => new Option(p.label, p.id)));
-    presetSel.value = cur.preset;
-    presetSel.onchange = () => {
-      const p = PHYSICS_PRESETS[presetSel.value];
-      if (!p) return;
-      const next = entries.map((x, i) => (i === chosen ? {
-        ...x,
-        preset: p.id,
-        jointType: p.jointType || "ball",
-        stiffness: p.stiffness,
-        damping: p.damping,
-        gravity: p.gravity,
-        inertia: p.inertia,
-        wind: p.wind ?? 0.25,
-        maxAngle: p.maxAngle,
-        pitchMin: p.pitchMin ?? -p.maxAngle,
-        pitchMax: p.pitchMax ?? p.maxAngle,
-        yawMin: p.yawMin ?? -Math.round(p.maxAngle * (p.yawScale ?? 0.65)),
-        yawMax: p.yawMax ?? Math.round(p.maxAngle * (p.yawScale ?? 0.65)),
-        yawScale: p.yawScale ?? 0.65,
-        rollScale: p.rollScale ?? 1.0,
-        stretch: p.stretch ?? 0,
-        radius: p.radius ?? 0.025,
-        worldDampingLoc: p.worldDampingLoc ?? 0.80,
-        worldDampingRot: p.worldDampingRot ?? 0.80,
-      } : x));
-      ctx.setEntries(next);
-      render();
-    };
-
-    const jointSel = $("physJointType");
-    if (jointSel) {
-      jointSel.replaceChildren(...Object.values(JOINT_TYPES).map((j) => new Option(`Joint: ${j.label}`, j.id)));
-      jointSel.value = cur.jointType || "ball";
-      jointSel.onchange = () => {
-        const next = entries.map((x, i) => (i === chosen ? { ...x, jointType: jointSel.value } : x));
-        ctx.setEntries(next);
-        render();
-      };
-    }
-
-    const bindSlider = (id, key, fmt, fallback = 0, scale = 1, customPatch = null) => {
-      const inp = $(id), val = $(id + "Val");
-      if (!inp || !val) return;
-      const rawVal = Number.isFinite(Number(cur[key])) ? Number(cur[key]) : fallback;
-      const dispVal = rawVal * scale;
-      inp.value = String(dispVal);
-      val.textContent = fmt(dispVal);
-      inp.oninput = () => {
-        const dv = Number(inp.value);
-        val.textContent = fmt(dv);
-        const v = dv / scale;
-        const patch = customPatch ? customPatch(v, cur) : { [key]: v };
-        const next = entries.map((x, i) => (i === chosen ? { ...x, ...patch } : x));
-        ctx.setEntries(next);
-      };
-    };
-
-    bindSlider("physStiff", "stiffness", (v) => `${v.toFixed(0)}`, 12);
-    bindSlider("physDamp", "damping", (v) => `${v.toFixed(2)}`, 0.35);
-    bindSlider("physInertia", "inertia", (v) => `${v.toFixed(2)}×`, 1.0);
-    bindSlider("physGrav", "gravity", (v) => `${v.toFixed(2)}`, 0.5);
-    bindSlider("physWindAmt", "wind", (v) => `${v.toFixed(2)}`, 0.25);
-    bindSlider("physAngle", "maxAngle", (v) => `${v.toFixed(0)}°`, 35, 1, (v, c) => ({
-      maxAngle: v,
-      pitchMax: Math.min(c.pitchMax ?? v, v),
-      pitchMin: Math.max(c.pitchMin ?? -v, -v),
-    }));
-    bindSlider("physPitchMin", "pitchMin", (v) => `${v.toFixed(0)}°`, -(cur.maxAngle || 35));
-    bindSlider("physYawMax", "yawMax", (v) => `±${v.toFixed(0)}°`, Math.round((cur.maxAngle || 35) * 0.65), 1, (v) => ({
-      yawMax: v,
-      yawMin: -v,
-    }));
-    bindSlider("physRadius", "radius", (v) => `${v.toFixed(1)} cm`, 0.025, 100);
-    bindSlider("physWorldDamp", "worldDampingLoc", (v) => `${v.toFixed(2)}`, 0.80, 1, (v) => ({
-      worldDampingLoc: v,
-      worldDampingRot: v,
-    }));
-    bindSlider("physStretch", "stretch", (v) => `${(v * 100).toFixed(1)} cm`, 0);
-
-    if ($("physMirror")) {
-      $("physMirror").onclick = () => {
-        const { entries: next, mirroredIndex } = mirrorPhysicsEntry(entries, chosen);
-        if (mirroredIndex < 0) return ctx.status(`No L↔R mirror counterpart found for ${cur.sourceName}.`, true);
-        ctx.setEntries(next);
-        render();
-        ctx.status(`Mirrored tuning from ${cur.sourceName} → ${next[mirroredIndex].sourceName}.`, false, true);
-      };
-    }
-
-    if ($("physApplyGroup")) {
-      $("physApplyGroup").onclick = () => {
-        const targetRegion = cur.region || "torso";
-        let changed = 0;
-        const next = entries.map((x) => {
-          if ((x.region || "torso") !== targetRegion) return x;
-          changed++;
-          return {
-            ...x,
-            preset: cur.preset,
-            jointType: cur.jointType || "ball",
-            stiffness: cur.stiffness,
-            damping: cur.damping,
-            gravity: cur.gravity,
-            inertia: cur.inertia,
-            wind: cur.wind,
-            maxAngle: cur.maxAngle,
-            pitchMin: cur.pitchMin,
-            pitchMax: cur.pitchMax,
-            yawMin: cur.yawMin,
-            yawMax: cur.yawMax,
-            yawScale: cur.yawScale,
-            rollScale: cur.rollScale,
-            stretch: cur.stretch,
-            radius: cur.radius,
-            worldDampingLoc: cur.worldDampingLoc,
-            worldDampingRot: cur.worldDampingRot,
-          };
-        });
-        ctx.setEntries(next);
-        render();
-        ctx.status(`Applied fine-tuning to ${changed} ${targetRegion} bone${changed === 1 ? "" : "s"}.`, false, true);
-      };
-    }
-
-    $("physRemove").onclick = () => {
-      const next = linkPhysicsChains(src, entries.filter((_, i) => i !== chosen));
-      chosen = Math.min(chosen, next.length - 1);
-      ctx.setEntries(next);
-      render();
-    };
+    syncSimpleControlLabels();
+    const activeNodes = entries.length;
+    $("physSimpleSummary").textContent = comps.length
+      ? `${comps.filter((c) => c.enabled !== false).length} active group${comps.length === 1 ? "" : "s"} · ${activeNodes} auto-allocated GTA VI simulation nodes (${RUNTIME_ACTIVE_SLOT_BUDGET}-slot dynamic budget) · ${cols.length} tapered body colliders.`
+      : "No dynamic cloth or spring groups active yet.";
   }
 
-  function renderColliders(cols) {
-    $("physClearCols").disabled = !cols.length;
-    const listEl = $("physColList");
-    if (!cols.length) {
-      listEl.replaceChildren(make("div", "say", "No body colliders yet. Press Auto Body Colliders to generate head, torso, thigh, arm & floor shields."));
-      $("physColEdit").classList.add("hidden");
-      return;
-    }
-    if (chosenCol >= cols.length) chosenCol = cols.length - 1;
-    listEl.replaceChildren(...cols.map((c, idx) => {
-      const row = make("button", `part${idx === chosenCol ? " sel" : ""}`);
-      const txt = make("span", "text");
-      const modeTag = c.type === "sphere" && c.limitOuter ? " · Outer" : "";
-      const dim = c.type === "planar" ? "plane" : `r=${(c.radius * 100).toFixed(1)}cm`;
-      txt.append(make("b", "", c.name || c.type), make("small", "", `${c.bone} · ${c.type} · ${dim}${modeTag}`));
-      row.append(txt);
-      row.onclick = () => {
-        chosenCol = chosenCol === idx ? -1 : idx;
-        render();
-      };
-      return row;
-    }));
-
-    const cur = chosenCol >= 0 ? cols[chosenCol] : null;
-    $("physColEdit").classList.toggle("hidden", !cur);
-    if (!cur) return;
-
-    $("physColName").textContent = cur.name || cur.type;
-    const typeSel = $("physColType");
-    typeSel.replaceChildren(...Object.values(COLLIDER_TYPES).map((t) => new Option(`Shape: ${t.label}`, t.id)));
-    typeSel.value = cur.type;
-    typeSel.onchange = () => {
-      const next = cols.map((c, i) => (i === chosenCol ? { ...c, type: typeSel.value } : c));
-      ctx.setColliders(next);
-      render();
-    };
-
-    const boneSel = $("physColBone");
-    const boneNames = [...new Set([...COLLIDER_DRIVING_BONES, cur.bone])];
-    boneSel.replaceChildren(...boneNames.map((n) => new Option(`Driving bone: ${n}`, n)));
-    boneSel.value = cur.bone;
-    boneSel.onchange = () => {
-      const next = cols.map((c, i) => (i === chosenCol ? { ...c, bone: boneSel.value } : c));
-      ctx.setColliders(next);
-      render();
-    };
-
-    $("physColOuterRow").classList.toggle("hidden", cur.type !== "sphere");
-    $("physColOuter").checked = !!cur.limitOuter;
-    $("physColOuter").onchange = () => {
-      const next = cols.map((c, i) => (i === chosenCol ? { ...c, limitOuter: $("physColOuter").checked } : c));
-      ctx.setColliders(next);
-      render();
-    };
-
-    const bindColSlider = (id, curCm, fmt, applyCm) => {
-      const inp = $(id), val = $(id + "Val");
-      inp.value = String(+curCm.toFixed(2));
-      val.textContent = fmt(curCm);
-      inp.oninput = () => {
-        const cm = Number(inp.value);
-        val.textContent = fmt(cm);
-        const next = cols.map((c, i) => (i === chosenCol ? applyCm(c, cm) : c));
-        ctx.setColliders(next);
-        syncOverlay();
-      };
-    };
-
-    const off = cur.offset || [0, 0, 0];
-    bindColSlider("physColRadius", (cur.radius || 0.08) * 100, (v) => `${v.toFixed(1)} cm`, (c, cm) => ({ ...c, radius: +(cm / 100).toFixed(4) }));
-    bindColSlider("physColLen", (cur.length || 0) * 100, (v) => `${v.toFixed(0)} cm`, (c, cm) => ({ ...c, length: +(cm / 100).toFixed(4) }));
-    bindColSlider("physColOffX", (off[0] || 0) * 100, (v) => `${v.toFixed(1)} cm`, (c, cm) => ({ ...c, offset: [+(cm / 100).toFixed(4), off[1] || 0, off[2] || 0] }));
-    bindColSlider("physColOffY", (off[1] || 0) * 100, (v) => `${v.toFixed(1)} cm`, (c, cm) => ({ ...c, offset: [off[0] || 0, +(cm / 100).toFixed(4), off[2] || 0] }));
-    bindColSlider("physColOffZ", (off[2] || 0) * 100, (v) => `${v.toFixed(1)} cm`, (c, cm) => ({ ...c, offset: [off[0] || 0, off[1] || 0, +(cm / 100).toFixed(4)] }));
-
-    $("physColRemove").onclick = () => {
-      const next = cols.filter((_, i) => i !== chosenCol);
-      chosenCol = Math.min(chosenCol, next.length - 1);
-      ctx.setColliders(next);
-      render();
-    };
-  }
-
-  function renderLinks(entries, links) {
-    $("physAutoLinks").disabled = entries.length < 2;
-    $("physAddLink").disabled = entries.length < 2;
-    $("physClearLinks").disabled = !links.length;
-    const listEl = $("physLinkList");
-    if (!links.length) {
-      listEl.replaceChildren(make("div", "say", entries.length >= 2
-        ? "No XPBD bone links yet. Press Auto Skirt/Cloth Ring to link adjacent skirt/cloth/hair strands."
-        : "Map at least 2 dynamic physics bones first."));
-      $("physLinkEdit").classList.add("hidden");
-      return;
-    }
-    if (chosenLink >= links.length) chosenLink = links.length - 1;
-    listEl.replaceChildren(...links.map((l, idx) => {
-      const row = make("button", `part${idx === chosenLink ? " sel" : ""}`);
-      const txt = make("span", "text");
-      const compLbl = XPBD_COMPLIANCE[l.compliance]?.label?.split(" (")[0] || l.compliance;
-      txt.append(make("b", "", `${l.boneA} ↔ ${l.boneB}`), make("small", "", `${compLbl} · ${((l.restLength || 0.12) * 100).toFixed(1)} cm`));
-      row.append(txt);
-      row.onclick = () => {
-        chosenLink = chosenLink === idx ? -1 : idx;
-        render();
-      };
-      return row;
-    }));
-
-    const cur = chosenLink >= 0 ? links[chosenLink] : null;
-    $("physLinkEdit").classList.toggle("hidden", !cur);
-    if (!cur) return;
-
-    $("physLinkName").textContent = `${cur.boneA} ↔ ${cur.boneB}`;
-    const opts = entries.map((e) => new Option(`${e.sourceName} (${e.gameBone})`, e.gameBone));
-    const selA = $("physLinkA");
-    const selB = $("physLinkB");
-    selA.replaceChildren(...opts.map((o) => o.cloneNode(true)));
-    selB.replaceChildren(...opts.map((o) => o.cloneNode(true)));
-    selA.value = cur.boneA;
-    selB.value = cur.boneB;
-    selA.onchange = () => {
-      const next = links.map((l, i) => (i === chosenLink ? { ...l, boneA: selA.value } : l));
-      ctx.setConstraints(next);
-      render();
-    };
-    selB.onchange = () => {
-      const next = links.map((l, i) => (i === chosenLink ? { ...l, boneB: selB.value } : l));
-      ctx.setConstraints(next);
-      render();
-    };
-
-    const compSel = $("physLinkComp");
-    compSel.replaceChildren(...Object.values(XPBD_COMPLIANCE).map((c) => new Option(`Compliance: ${c.label}`, c.id)));
-    compSel.value = cur.compliance || "leather";
-    compSel.onchange = () => {
-      const next = links.map((l, i) => (i === chosenLink ? { ...l, compliance: compSel.value } : l));
-      ctx.setConstraints(next);
-      render();
-    };
-
-    const distInp = $("physLinkDist");
-    const distVal = $("physLinkDistVal");
-    const curCm = (cur.restLength || 0.12) * 100;
-    distInp.value = String(+curCm.toFixed(1));
-    distVal.textContent = `${curCm.toFixed(1)} cm`;
-    distInp.oninput = () => {
-      const cm = Number(distInp.value);
-      distVal.textContent = `${cm.toFixed(1)} cm`;
-      const next = links.map((l, i) => (i === chosenLink ? { ...l, restLength: +(cm / 100).toFixed(4) } : l));
-      ctx.setConstraints(next);
-    };
-
-    $("physLinkRemove").onclick = () => {
-      const next = links.filter((_, i) => i !== chosenLink);
-      chosenLink = Math.min(chosenLink, next.length - 1);
-      ctx.setConstraints(next);
-      render();
-    };
-  }
-
-  function render() {
-    if (!panel.shown) return;
+  $("physSimpleAuto").onclick = () => {
     const src = ctx.source();
     const target = ctx.target();
-    const entries = ctx.entries();
-    const cols = ctx.colliders?.() || [];
-    const links = ctx.constraints?.() || [];
-    const mode = currentMode();
-
-    const countText = entries.length > RUNTIME_ACTIVE_SLOT_BUDGET
-      ? `${entries.length} bones · ${cols.length} col · ${RUNTIME_ACTIVE_SLOT_BUDGET} LOD`
-      : `${entries.length} bones · ${cols.length} col · ${links.length} XPBD`;
-    $("physCount").textContent = countText;
-    $("physModeSimple").classList.toggle("on", mode === "simple");
-    $("physModeAdvanced").classList.toggle("on", mode === "advanced");
-    $("physSimpleView").classList.toggle("hidden", mode !== "simple");
-    $("physAdvView").classList.toggle("hidden", mode !== "advanced");
-
-    $("physShake").disabled = !entries.length;
-    if ($("physWind")) {
-      $("physWind").disabled = !entries.length;
-      $("physWind").classList.toggle("on", windOn);
-    }
-    if ($("physResetPose")) $("physResetPose").disabled = !entries.length;
-    $("physShowCols").checked = showCols;
-    $("physShowLinks").checked = showLinks;
-
-    if (mode === "simple") {
-      renderSimple(src, entries, cols, links);
-    } else {
-      renderTabs(entries, cols, links);
-      if (tab === "bones") renderBones(src, target, entries);
-      else if (tab === "cols") renderColliders(cols);
-      else renderLinks(entries, links);
-    }
-    syncOverlay();
-  }
-
-  panel.open = () => {
-    if (panel.shown || !ctx.source()?.bones?.length) return;
-    if (ctx.before() === false) return;
-    panel.shown = true;
-    $("physPanel").classList.remove("hidden");
-    $("physBtn").classList.add("on");
-    viewer.setSide(WIDTH);
-    viewer.frame();
-    render();
+    if (!src || !target) return;
+    const detected = autoDetectViceClothGroups(src, ctx.map(), target);
+    const applied = applySimpleClothControls(detected, simpleControls);
+    const cols = simpleControls.autoColliders ? autoBodyColliders(target, ctx.fitted()) : [];
+    selectedCompIdx = 0;
+    commitComponents(applied, cols);
     ctx.status(
-      currentMode() === "simple"
-        ? "Simple Physics Mode: pick a style preset, toggle body regions, and adjust macro dials (switch to Advanced for per-bone KawaiiPhysics)."
-        : "Advanced Physics Mode: tune per-bone KawaiiPhysics joints, body colliders, XPBD cloth links & JSON profiles.",
+      detected.length
+        ? `Detected ${detected.length} ViceCloth & Spring Bone group${detected.length === 1 ? "" : "s"} with ${cols.length} tapered colliders.`
+        : "No secondary bone chains found — use + Mesh Cloth to paint cloth directly on any mesh part.",
+      false,
+      detected.length > 0,
     );
   };
 
-  panel.close = () => {
-    if (!panel.shown) return;
-    panel.shown = false;
-    windOn = false;
-    ctx.setWind?.(false);
-    $("physPanel").classList.add("hidden");
-    $("physBtn").classList.remove("on");
-    viewer.mark(null, null);
-    viewer.setPhysicsOverlay?.(null, [], [], { showColliders: false, showLinks: false });
-    viewer.setSide(0);
-    ctx.closed();
-  };
-
-  panel.refresh = () => render();
-  panel.forget = () => {
-    tab = "bones";
-    chosen = -1;
-    chosenCol = -1;
-    chosenLink = -1;
-    filterRegion = "all";
-    searchQuery = "";
-    if ($("physSearch")) $("physSearch").value = "";
-    windOn = false;
-    ctx.setWind?.(false);
-    if (panel.shown) panel.close();
-  };
-
-  // Mode Switcher
-  $("physModeSimple").onclick = () => {
-    if (currentMode() === "simple") return;
-    ctx.setMode?.("simple");
-    render();
-    ctx.status("Switched to Simple Physics Mode (existing per-bone tuning preserved until you change a preset or dial).");
-  };
-  $("physModeAdvanced").onclick = () => {
-    if (currentMode() === "advanced") return;
-    ctx.setMode?.("advanced");
-    render();
-    ctx.status("Switched to Advanced Physics Mode (full KawaiiPhysics per-bone joints, colliders & XPBD links).");
-  };
-
-  // Simple Mode actions
-  $("physSimpleAuto").onclick = () => {
+  function addNewGroup(simType) {
     const src = ctx.source();
-    if (!src) return;
-    const found = autoPhysics(src, ctx.map(), ctx.target());
-    ctx.setBaseEntries?.(found);
-    if (!found.length) {
-      ctx.applyAll({ mode: "simple", simple: currentSimple(), entries: [], colliders: [], constraints: [], advancedEdited: false });
-      render();
-      return ctx.status("No hair, chest, or cloth bones detected automatically. Switch to Advanced Mode to map bones manually.");
+    const target = ctx.target();
+    const comps = getComps();
+    const meshes = getMeshList();
+    const countOfType = comps.filter((c) => c.simType === simType).length + 1;
+    let group;
+    if (simType === "mesh_cloth") {
+      const meshName = meshes[0]?.name || "";
+      group = makeViceClothGroup({
+        name: `Mesh Cloth ${countOfType}`,
+        simType: "mesh_cloth",
+        region: "pelvis",
+        sourceMeshes: meshName ? [meshName] : [],
+      });
+      if (meshName && meshes[0]?.mesh && !ctx.paintMaps?.()?.has(meshName)) {
+        ctx.setPaintMap(meshName, autoPaintClothMesh(meshes[0].mesh));
+      }
+    } else if (simType === "spring_bone") {
+      group = makeViceClothGroup({
+        name: `Spring Bone ${countOfType}`,
+        simType: "spring_bone",
+        region: "chest",
+      });
+    } else {
+      group = makeViceClothGroup({
+        name: `Bone Cloth ${countOfType}`,
+        simType: "bone_cloth",
+        region: "head",
+      });
     }
-    const cfg = { ...currentSimple(), regions: { head: true, chest: true, cloth: true, accessory: true }, autoColliders: true, clothCohesion: true };
-    showCols = true;
-    showLinks = true;
-    applySimple(cfg, `Auto-setup ready: ${found.length} dynamic bone${found.length === 1 ? "" : "s"} with body collision shield & cloth cohesion.`);
-  };
+    const nextComps = [...comps, group];
+    selectedCompIdx = nextComps.length - 1;
+    const nextCols = !getCols().length && target ? autoBodyColliders(target, ctx.fitted()) : getCols();
+    commitComponents(nextComps, nextCols);
+    if (simType === "mesh_cloth" && meshes.length) {
+      startPaintingForComponent(group);
+    } else if (currentMode() === "advanced") {
+      setTab("setup");
+    }
+    if (!src) return;
+  }
+
+  $("physSimpleAddMesh").onclick = () => addNewGroup("mesh_cloth");
   $("physSimpleOff").onclick = () => {
-    ctx.applyAll({ mode: "simple", simple: currentSimple(), entries: [], colliders: [], constraints: [], advancedEdited: false });
-    render();
-    ctx.status("Disabled dynamic physics for this character.");
+    stopPainting();
+    selectedCompIdx = 0;
+    selectedColIdx = -1;
+    commitComponents([], []);
+    ctx.status("Cleared all VicePhysics & Cloth groups.");
   };
+
   $("physSimpleResetDials").onclick = () => {
-    const def = defaultSimplePhysicsConfig(currentSimple().preset);
-    applySimple({ ...currentSimple(), bounciness: def.bounciness, softness: def.softness, gravity: def.gravity, wind: def.wind }, "Reset macro dials to preset defaults.");
-  };
-  $("physSimpleReapply").onclick = () => {
-    applySimple(currentSimple(), "Re-applied Simple Physics preset across active regions.");
+    simpleControls = { ...SIMPLE_DEFAULT_CONTROLS };
+    applySimpleDials();
   };
 
-  // Advanced Mode tabs & search
-  $("physTabBtnBones").onclick = () => { tab = "bones"; render(); };
-  $("physTabBtnCols").onclick = () => { tab = "cols"; render(); };
-  $("physTabBtnLinks").onclick = () => { tab = "links"; render(); };
+  const bindSimpleRange = (id, key) => {
+    $(id).oninput = () => {
+      simpleControls[key] = Number($(id).value);
+      syncSimpleControlLabels();
+    };
+    $(id).onchange = () => applySimpleDials();
+  };
+  bindSimpleRange("physSimpleGrav", "gravity");
+  bindSimpleRange("physSimpleDamp", "damping");
+  bindSimpleRange("physSimpleStiff", "stiffness");
+  bindSimpleRange("physSimpleInertia", "inertia");
+  bindSimpleRange("physSimpleAngle", "limitAngle");
+  bindSimpleRange("physSimpleWind", "wind");
 
-  $("physShowCols").onchange = () => { showCols = $("physShowCols").checked; syncOverlay(); };
-  $("physShowLinks").onchange = () => { showLinks = $("physShowLinks").checked; syncOverlay(); };
+  const bindSimpleCheck = (id, key) => {
+    $(id).onchange = () => {
+      simpleControls[key] = $(id).checked;
+      applySimpleDials();
+    };
+  };
+  bindSimpleCheck("physSimpleAutoCols", "autoColliders");
+  bindSimpleCheck("physSimpleBackstop", "useBackstop");
+  bindSimpleCheck("physSimpleCohesion", "useCohesion");
+  bindSimpleCheck("physSimpleSelfCol", "useSelfCollision");
 
-  $("physRegionFilter")?.addEventListener("change", (e) => {
-    filterRegion = e.target.value || "all";
-    render();
-  });
-  $("physSearch")?.addEventListener("input", (e) => {
-    searchQuery = e.target.value || "";
-    render();
-  });
+  // ---- Advanced Mode: Tabs, Group Bar, Parameters, Setup/Paint & Tapered Colliders ----
+  function setTab(tab) {
+    activeTab = tab;
+    $("physTabBtnParams").classList.toggle("on", tab === "params");
+    $("physTabBtnSetup").classList.toggle("on", tab === "setup");
+    $("physTabBtnCols").classList.toggle("on", tab === "cols");
+    $("physTabParams").classList.toggle("hidden", tab !== "params");
+    $("physTabSetup").classList.toggle("hidden", tab !== "setup");
+    $("physTabCols").classList.toggle("hidden", tab !== "cols");
+  }
+  $("physTabBtnParams").onclick = () => setTab("params");
+  $("physTabBtnSetup").onclick = () => setTab("setup");
+  $("physTabBtnCols").onclick = () => setTab("cols");
 
-  $("physAuto").onclick = () => {
-    const src = ctx.source();
-    if (!src) return;
-    const found = autoPhysics(src, ctx.map(), ctx.target());
-    ctx.setBaseEntries?.(found);
-    chosen = found.length ? 0 : -1;
-    ctx.setEntries(found);
-    render();
-    ctx.status(found.length
-      ? `Auto-mapped ${found.length} dynamic bone${found.length === 1 ? "" : "s"} (no 20-bone cap).`
-      : "No hair, cloth, or secondary bones found automatically. Use + Add bone to pick one manually.");
+  $("physCompSelect").onchange = () => {
+    selectedCompIdx = Number($("physCompSelect").value) || 0;
+    renderAdvanced();
+  };
+  $("physCompRemove").onclick = () => {
+    const comps = getComps();
+    if (!comps.length) return;
+    stopPainting();
+    const next = comps.filter((_, i) => i !== selectedCompIdx);
+    selectedCompIdx = Math.max(0, Math.min(selectedCompIdx, next.length - 1));
+    commitComponents(next);
   };
 
-  $("physClear").onclick = () => {
-    chosen = -1;
-    ctx.setEntries([]);
-    render();
-    ctx.status("Cleared physics bone mappings.");
-  };
+  $("physAddBoneCloth").onclick = () => addNewGroup("bone_cloth");
+  $("physAddMeshCloth").onclick = () => addNewGroup("mesh_cloth");
+  $("physAddSpringBone").onclick = () => addNewGroup("spring_bone");
+  $("physAuto").onclick = () => $("physSimpleAuto").click();
 
-  $("physAdd").onclick = () => {
-    const src = ctx.source();
-    if (!src) return;
-    const entries = ctx.entries();
-    const mapped = new Set([...ctx.map().values(), ...entries.map((e) => e.sourceIndex)]);
-    const freeBone = src.info.findIndex((b, i) => !mapped.has(i) && b.weight > 0);
-    const idx = freeBone >= 0 ? freeBone : src.info.findIndex((_, i) => !mapped.has(i));
-    if (idx < 0) return ctx.status("Every bone in this model is already mapped.", true);
-    const usedGame = new Set(entries.map((e) => e.gameBone));
-    const slot = availablePhysicsSlots(ctx.target(), { includeOverflow: true }).find((s) => !usedGame.has(s.game));
-    if (!slot) return ctx.status("Every secondary bone in the GTA VI skeleton is already mapped.", true);
-    const next = linkPhysicsChains(src, [...entries, makePhysicsEntry(idx, src.info[idx].name, slot.game, slot.region, "accessory")]);
-    chosen = next.length - 1;
-    ctx.setEntries(next);
-    render();
-  };
-
-  // Advanced JSON profile Export / Import
   $("physExportJson").onclick = () => {
     const json = exportPhysicsProfileJson({
       mode: currentMode(),
-      simple: currentSimple(),
-      entries: ctx.entries(),
-      colliders: ctx.colliders?.() || [],
+      components: getComps(),
+      entries: ctx.entries?.() || [],
+      colliders: getCols(),
       boneConstraints: ctx.constraints?.() || [],
     });
-    const stem = (ctx.source()?.name || "character").replace(/[^A-Za-z0-9]+/g, "_").toLowerCase();
+    const blob = new Blob([json], { type: "application/json" });
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-    a.download = `${stem}_physics.json`;
+    const stem = (ctx.source()?.name || "character").replace(/[^A-Za-z0-9_-]+/g, "_").toLowerCase();
+    a.href = URL.createObjectURL(blob);
+    a.download = `${stem}_vicephysics.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    ctx.status(`Exported ${stem}_physics.json (${ctx.entries().length} bones, ${(ctx.colliders?.() || []).length} colliders).`, false, true);
+    ctx.status(`Saved ${stem}_vicephysics.json (${getComps().length} groups, ${getCols().length} colliders).`, false, true);
   };
   $("physImportJson").onclick = () => $("physJsonInput").click();
   $("physJsonInput").onchange = async () => {
     const file = $("physJsonInput").files[0];
     $("physJsonInput").value = "";
-    if (!file || !ctx.source()) return;
+    if (!file) return;
     try {
-      const imported = importPhysicsProfileJson(await file.text(), ctx.source(), ctx.target());
-      ctx.setBaseEntries?.(imported.entries);
+      const text = await file.text();
+      const imported = importPhysicsProfileJson(text, ctx.source(), ctx.target());
+      selectedCompIdx = 0;
+      selectedColIdx = -1;
       ctx.applyAll({
         mode: imported.mode,
-        simple: imported.simple,
-        entries: imported.entries,
+        components: imported.components,
         colliders: imported.colliders,
-        constraints: imported.boneConstraints,
-        advancedEdited: imported.mode === "advanced",
       });
-      chosen = imported.entries.length ? 0 : -1;
-      render();
-      ctx.status(`Imported ${imported.entries.length} bone(s), ${imported.colliders.length} collider(s), ${imported.boneConstraints.length} XPBD link(s) from ${file.name}.`, false, true);
+      refresh();
+      ctx.status(`Loaded ${file.name}: ${imported.components.length} groups, ${imported.colliders.length} colliders.`, false, true);
     } catch (e) {
-      ctx.status(`Could not import physics JSON: ${e.message}`, true);
+      ctx.status(`Could not load physics JSON: ${e.message}`, true);
     }
   };
 
-  $("physSourcePick").onchange = () => {
-    const entries = ctx.entries();
-    const src = ctx.source();
-    const idx = Number($("physSourcePick").value);
-    if (chosen < 0 || !src?.info?.[idx]) return;
-    const next = linkPhysicsChains(src, entries.map((x, i) => (i === chosen ? { ...x, sourceIndex: idx, sourceName: src.info[idx].name } : x)));
-    ctx.setEntries(next);
-    render();
+  // Helper to bind a DepthCurve control row (slider + green SVG + C button + Root/Tip box)
+  const curveBindings = [];
+  function bindCurve(prefix, getter, fmt = (v) => v.toFixed(2)) {
+    const valEl = $(prefix);
+    const txtEl = $(`${prefix}Val`);
+    const svgEl = $(`${prefix}Svg`);
+    const btnEl = $(`${prefix}Curve`);
+    const boxEl = $(`${prefix}CurveBox`);
+    const sEl = $(`${prefix}Start`);
+    const eEl = $(`${prefix}End`);
+
+    const sync = (comp) => {
+      const c = getter(comp);
+      if (!c) return;
+      valEl.value = String(c.value);
+      txtEl.textContent = fmt(c.value);
+      sEl.value = String(c.start);
+      eEl.value = String(c.end);
+      btnEl.classList.toggle("on", !!c.useCurve);
+      renderDepthCurveSvg(svgEl, c);
+    };
+    valEl.oninput = () => {
+      txtEl.textContent = fmt(Number(valEl.value));
+    };
+    valEl.onchange = () => updateSelectedComp((comp) => { getter(comp).value = Number(valEl.value); });
+    btnEl.onclick = () => {
+      const cur = getSelComp();
+      if (!cur) return;
+      const opening = boxEl.classList.contains("hidden");
+      boxEl.classList.toggle("hidden", !opening);
+      if (opening && !getter(cur).useCurve) {
+        updateSelectedComp((comp) => { getter(comp).useCurve = true; });
+      }
+    };
+    btnEl.ondblclick = () => updateSelectedComp((comp) => {
+      const c = getter(comp);
+      c.useCurve = !c.useCurve;
+    });
+    sEl.onchange = () => updateSelectedComp((comp) => {
+      const c = getter(comp);
+      c.useCurve = true;
+      c.start = Number(sEl.value);
+    });
+    eEl.onchange = () => updateSelectedComp((comp) => {
+      const c = getter(comp);
+      c.useCurve = true;
+      c.end = Number(eEl.value);
+    });
+    curveBindings.push(sync);
+  }
+
+  bindCurve("vcDamping", (c) => c.params.force.damping, (v) => v.toFixed(3));
+  bindCurve("vcAngRestStiff", (c) => c.params.angleRestoration.stiffness, (v) => v.toFixed(2));
+  bindCurve("vcAngLimDeg", (c) => c.params.angleLimit.limitAngle, (v) => `${Math.round(v)}°`);
+  bindCurve("vcDistStiff", (c) => c.params.shapeRestoration.distanceStiffness, (v) => v.toFixed(2));
+  bindCurve("vcMaxDist", (c) => c.params.motionBounds.maxDistance, (v) => v.toFixed(2));
+  bindCurve("vcBackstopOff", (c) => c.params.motionBounds.backstopOffset, (v) => v.toFixed(3));
+  bindCurve("vcColRad", (c) => c.params.colliderCollision.radius, (v) => v.toFixed(3));
+  bindCurve("vcSelfThick", (c) => c.params.selfCollision.surfaceThickness, (v) => v.toFixed(3));
+
+  // Helper to bind plain numeric range sliders on the active component
+  const paramSyncs = [];
+  function bindParamRange(id, getter, setter, fmt = (v) => v.toFixed(2)) {
+    const el = $(id);
+    const valEl = $(`${id}Val`);
+    el.oninput = () => {
+      if (valEl) valEl.textContent = fmt(Number(el.value));
+    };
+    el.onchange = () => updateSelectedComp((comp) => setter(comp, Number(el.value)));
+    paramSyncs.push((comp) => {
+      const v = getter(comp);
+      el.value = String(v);
+      if (valEl) valEl.textContent = fmt(v);
+    });
+  }
+
+  function bindParamCheck(id, getter, setter) {
+    const el = $(id);
+    el.onchange = () => updateSelectedComp((comp) => setter(comp, el.checked));
+    paramSyncs.push((comp) => { el.checked = !!getter(comp); });
+  }
+
+  function bindParamSelect(id, getter, setter) {
+    const el = $(id);
+    el.onchange = () => updateSelectedComp((comp) => setter(comp, el.value));
+    paramSyncs.push((comp) => { el.value = String(getter(comp)); });
+  }
+
+  // Force
+  bindParamRange("vcGravity", (c) => c.params.force.gravity, (c, v) => (c.params.force.gravity = v), (v) => v.toFixed(1));
+  bindParamRange("vcGravFalloff", (c) => c.params.force.gravityFalloff, (c, v) => (c.params.force.gravityFalloff = v));
+  ["X", "Y", "Z"].forEach((axis, i) => {
+    const el = $(`vcGravDir${axis}`);
+    el.onchange = () => updateSelectedComp((c) => { c.params.force.gravityDirection[i] = Number(el.value) || 0; });
+    paramSyncs.push((c) => { el.value = String(c.params.force.gravityDirection[i] ?? 0); });
+  });
+
+  // Wind
+  bindParamRange("vcWindInf", (c) => c.params.wind.influence, (c, v) => (c.params.wind.influence = v));
+  bindParamRange("vcWindFreq", (c) => c.params.wind.frequency, (c, v) => (c.params.wind.frequency = v));
+  bindParamRange("vcWindTurb", (c) => c.params.wind.turbulence, (c, v) => (c.params.wind.turbulence = v));
+  bindParamRange("vcWindBlend", (c) => c.params.wind.blend, (c, v) => (c.params.wind.blend = v));
+  bindParamRange("vcWindSync", (c) => c.params.wind.synchronization, (c, v) => (c.params.wind.synchronization = v));
+  bindParamRange("vcWindDepth", (c) => c.params.wind.depthWeight, (c, v) => (c.params.wind.depthWeight = v));
+  bindParamRange("vcWindMove", (c) => c.params.wind.movingWind, (c, v) => (c.params.wind.movingWind = v), (v) => v.toFixed(1));
+
+  // Angle Restoration & Angle Limit
+  bindParamCheck("vcAngRestOn", (c) => c.params.angleRestoration.enabled, (c, v) => (c.params.angleRestoration.enabled = v));
+  bindParamRange("vcAngRestVelAtt", (c) => c.params.angleRestoration.velocityAttenuation, (c, v) => (c.params.angleRestoration.velocityAttenuation = v));
+  bindParamRange("vcAngRestGravFall", (c) => c.params.angleRestoration.gravityFalloff, (c, v) => (c.params.angleRestoration.gravityFalloff = v));
+  bindParamCheck("vcAngLimOn", (c) => c.params.angleLimit.enabled, (c, v) => (c.params.angleLimit.enabled = v));
+  bindParamRange("vcAngLimStiff", (c) => c.params.angleLimit.stiffness, (c, v) => (c.params.angleLimit.stiffness = v));
+
+  // Shape Restoration
+  bindParamRange("vcTetherComp", (c) => c.params.shapeRestoration.tetherCompression, (c, v) => (c.params.shapeRestoration.tetherCompression = v));
+  bindParamRange("vcTriBend", (c) => c.params.shapeRestoration.triangleBendingStiffness, (c, v) => (c.params.shapeRestoration.triangleBendingStiffness = v));
+
+  // Inertia & Centrifugal
+  bindParamRange("vcMoveInertia", (c) => c.params.inertia.movementInertia, (c, v) => (c.params.inertia.movementInertia = v));
+  bindParamRange("vcRotInertia", (c) => c.params.inertia.rotationInertia, (c, v) => (c.params.inertia.rotationInertia = v));
+  bindParamRange("vcDepthInertia", (c) => c.params.inertia.depthInertia, (c, v) => (c.params.inertia.depthInertia = v));
+  bindParamRange("vcCentrifugal", (c) => c.params.inertia.centrifugalAcceleration, (c, v) => (c.params.inertia.centrifugalAcceleration = v));
+  bindParamRange("vcTeleportDist", (c) => c.params.inertia.teleportDistance, (c, v) => (c.params.inertia.teleportDistance = v));
+  bindParamCheck("vcUseMoveLim", (c) => c.params.inertia.useMovementSpeedLimit, (c, v) => (c.params.inertia.useMovementSpeedLimit = v));
+  bindParamRange("vcMoveLim", (c) => c.params.inertia.movementSpeedLimit, (c, v) => (c.params.inertia.movementSpeedLimit = v), (v) => v.toFixed(1));
+  bindParamCheck("vcUseRotLim", (c) => c.params.inertia.useRotationSpeedLimit, (c, v) => (c.params.inertia.useRotationSpeedLimit = v));
+  bindParamRange("vcRotLim", (c) => c.params.inertia.rotationSpeedLimit, (c, v) => (c.params.inertia.rotationSpeedLimit = v), (v) => `${Math.round(v)}°`);
+  bindParamCheck("vcUsePartLim", (c) => c.params.inertia.useParticleSpeedLimit, (c, v) => (c.params.inertia.useParticleSpeedLimit = v));
+  bindParamRange("vcPartLim", (c) => c.params.inertia.particleSpeedLimit, (c, v) => (c.params.inertia.particleSpeedLimit = v), (v) => v.toFixed(1));
+
+  // Motion Bounds & Backstop
+  bindParamCheck("vcUseMaxDist", (c) => c.params.motionBounds.useMaxDistance, (c, v) => (c.params.motionBounds.useMaxDistance = v));
+  bindParamCheck("vcUseBackstop", (c) => c.params.motionBounds.useBackstop, (c, v) => (c.params.motionBounds.useBackstop = v));
+  bindParamRange("vcBackstopRad", (c) => c.params.motionBounds.backstopRadius, (c, v) => (c.params.motionBounds.backstopRadius = v));
+  bindParamRange("vcMotionStiff", (c) => c.params.motionBounds.stiffness, (c, v) => (c.params.motionBounds.stiffness = v));
+
+  // Spring Bone Dynamics
+  bindParamCheck("vcSpringOn", (c) => c.params.springBone.useSpring, (c, v) => (c.params.springBone.useSpring = v));
+  bindParamRange("vcSpringElast", (c) => c.params.springBone.elasticity, (c, v) => (c.params.springBone.elasticity = v));
+  bindParamRange("vcSpringStiff", (c) => c.params.springBone.stiffness, (c, v) => (c.params.springBone.stiffness = v));
+  bindParamRange("vcSpringInert", (c) => c.params.springBone.inert, (c, v) => (c.params.springBone.inert = v));
+  bindParamRange("vcSpringPower", (c) => c.params.springBone.springPower, (c, v) => (c.params.springBone.springPower = v), (v) => v.toFixed(3));
+  bindParamRange("vcSpringLimDist", (c) => c.params.springBone.limitDistance, (c, v) => (c.params.springBone.limitDistance = v));
+  bindParamRange("vcSpringNormRat", (c) => c.params.springBone.normalLimitRatio, (c, v) => (c.params.springBone.normalLimitRatio = v));
+  bindParamRange("vcSpringNoise", (c) => c.params.springBone.springNoise, (c, v) => (c.params.springBone.springNoise = v));
+  bindParamRange("vcSpringEndLen", (c) => c.params.springBone.endLength, (c, v) => (c.params.springBone.endLength = v));
+  bindParamSelect("vcSpringFreeze", (c) => c.params.springBone.freezeAxis, (c, v) => (c.params.springBone.freezeAxis = v));
+
+  // Collider & Self Collision
+  bindParamSelect("vcColMode", (c) => c.params.colliderCollision.mode, (c, v) => (c.params.colliderCollision.mode = v));
+  bindParamRange("vcColFriction", (c) => c.params.colliderCollision.friction, (c, v) => (c.params.colliderCollision.friction = v));
+  bindParamSelect("vcSelfColMode", (c) => c.params.selfCollision.mode, (c, v) => (c.params.selfCollision.mode = v));
+  bindParamRange("vcSelfMass", (c) => c.params.selfCollision.clothMass, (c, v) => (c.params.selfCollision.clothMass = v));
+
+  // Setup / Paint Tab bindings
+  $("vcName").onchange = () => updateSelectedComp((c) => { c.name = $("vcName").value.trim() || c.name; });
+  bindParamCheck("vcEnabled", (c) => c.enabled !== false, (c, v) => (c.enabled = v));
+  $("vcSimType").onchange = () => updateSelectedComp((c) => {
+    const t = $("vcSimType").value;
+    c.simType = t;
+    c.params.simType = t;
+    c.params.springBone.useSpring = t === "spring_bone";
+    if (t === "mesh_cloth" && !c.sourceMeshes.length) {
+      const m = getMeshList()[0];
+      if (m) c.sourceMeshes = [m.name];
+    }
+  });
+  bindParamSelect("vcNormalAxis", (c) => c.params.normalAxis, (c, v) => (c.params.normalAxis = v));
+  bindParamRange("vcAnimPoseRatio", (c) => c.params.animationPoseRatio, (c, v) => (c.params.animationPoseRatio = v));
+  bindParamRange("vcBlendWeight", (c) => c.params.blendWeight, (c, v) => (c.params.blendWeight = v));
+  bindParamSelect("vcConnMode", (c) => c.params.connectionMode, (c, v) => (c.params.connectionMode = v));
+  bindParamRange("vcRotInterp", (c) => c.params.rotationalInterpolation, (c, v) => (c.params.rotationalInterpolation = v));
+  bindParamRange("vcRootRot", (c) => c.params.rootRotation, (c, v) => (c.params.rootRotation = v));
+
+  $("vcAddRootBtn").onclick = () => {
+    const boneName = $("vcAddRootPick").value;
+    if (!boneName) return;
+    updateSelectedComp((c) => {
+      if (!c.rootBones.includes(boneName)) c.rootBones.push(boneName);
+    });
   };
-  $("physSourcePick").onfocus = () => {
+  $("vcAddExclBtn").onclick = () => {
+    const boneName = $("vcAddExclPick").value;
+    if (!boneName) return;
+    updateSelectedComp((c) => {
+      if (!c.excludedBones.includes(boneName)) c.excludedBones.push(boneName);
+    });
+  };
+
+  // Mesh Cloth setup bindings
+  $("vcMeshPick").onchange = () => updateSelectedComp((c) => {
+    const name = $("vcMeshPick").value;
+    c.sourceMeshes = name ? [name] : [];
+  });
+  bindParamRange("vcRedSimple", (c) => c.params.reduction.simpleDistance, (c, v) => {
+    c.params.reduction.simpleDistance = v;
+    painter.setSettings({ reduction: c.params.reduction });
+  }, (v) => `${(v * 100).toFixed(1)} cm`);
+  bindParamRange("vcRedShape", (c) => c.params.reduction.shapeDistance, (c, v) => {
+    c.params.reduction.shapeDistance = v;
+    painter.setSettings({ reduction: c.params.reduction });
+  }, (v) => `${(v * 100).toFixed(1)} cm`);
+  bindParamRange("vcRedMaxNodes", (c) => c.params.reduction.maxProxyNodes, (c, v) => {
+    c.params.reduction.maxProxyNodes = Math.round(v);
+    painter.setSettings({ reduction: c.params.reduction });
+  }, (v) => `${Math.round(v)}`);
+  bindParamSelect("vcPaintMode", (c) => c.params.paintMode, (c, v) => (c.params.paintMode = v));
+
+  $("vcAutoPaintBtn").onclick = () => {
+    const comp = getSelComp();
+    const meshName = comp?.sourceMeshes?.[0] || $("vcMeshPick").value;
+    const mesh = findMeshByName(meshName);
+    if (!mesh) return ctx.status("Pick a source mesh first.", true);
+    const attrs = autoPaintClothMesh(mesh, { fixedTopFraction: 0.22 });
+    ctx.setPaintMap(mesh.name || meshName, attrs);
+    if (painter.active && painter.mesh === mesh) painter.autoSeam(0.22);
+    updateMeshStats();
+    ctx.status(`Auto-painted top seam Fixed (red) and hanging cloth Move (green) on "${meshName}".`, false, true);
+  };
+  $("vcPaintMapBtn").onclick = () => $("vcPaintMapInput").click();
+  $("vcPaintMapInput").onchange = () => {
+    const file = $("vcPaintMapInput").files[0];
+    $("vcPaintMapInput").value = "";
+    const comp = getSelComp();
+    const meshName = comp?.sourceMeshes?.[0] || $("vcMeshPick").value;
+    const mesh = findMeshByName(meshName);
+    if (!file || !mesh) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      if (!painter.active || painter.mesh !== mesh) startPaintingForComponent(comp);
+      painter.applyPaintMapImage(img);
+      updatePaintStats();
+      updateMeshStats();
+      ctx.status(`Applied Paint Map PNG "${file.name}" to "${meshName}".`, false, true);
+    };
+    img.src = url;
+  };
+  $("vcStartPaintBtn").onclick = () => {
+    const comp = getSelComp();
+    if (!comp) return;
+    if (painter.active) stopPainting();
+    else startPaintingForComponent(comp);
+  };
+
+  function updateMeshStats() {
+    const comp = getSelComp();
+    if (!comp || comp.simType !== "mesh_cloth") {
+      $("vcMeshStats").textContent = "";
+      return;
+    }
+    const meshName = comp.sourceMeshes[0];
+    const mesh = findMeshByName(meshName);
+    if (!mesh) {
+      $("vcMeshStats").textContent = "Select a mesh part above to generate a ViceCloth proxy mesh.";
+      return;
+    }
+    const attrs = ctx.paintMaps?.()?.get(mesh.name || meshName) || autoPaintClothMesh(mesh);
+    const proxy = buildClothProxyMesh(mesh, attrs, comp.params.reduction, ctx.fitted());
+    $("vcMeshStats").textContent = proxy
+      ? `Proxy Mesh: ${proxy.moveCount} Move + ${proxy.fixedCount} Fixed nodes · ${proxy.distanceEdges.length} links · ${proxy.bendingTriangles.length} bending folds.`
+      : "No Move/Fixed vertices painted yet.";
+  }
+
+  function renderSetupTab(comp) {
     const src = ctx.source();
-    if (!src) return;
-    const sel = $("physSourcePick");
-    const cur = ctx.entries()[chosen]?.sourceIndex;
-    sel.replaceChildren(...src.info.map((b, i) => new Option("\u00a0".repeat(Math.min(b.depth, 10)) + b.name, String(i))));
-    if (cur !== undefined) sel.value = String(cur);
+    const mappedSet = new Set(ctx.map()?.values?.() || []);
+    const boneOpts = (src?.info || [])
+      .filter((b, idx) => !mappedSet.has(idx))
+      .map((b) => new Option("  ".repeat(Math.min(b.depth, 6)) + b.name, b.name));
+    if (!boneOpts.length && src?.info?.length) {
+      src.info.forEach((b) => boneOpts.push(new Option(b.name, b.name)));
+    }
+    $("vcAddRootPick").replaceChildren(new Option("— pick source root bone —", ""), ...boneOpts);
+    $("vcAddExclPick").replaceChildren(new Option("— pick bone to exclude —", ""), ...(src?.info || []).map((b) => new Option(b.name, b.name)));
+
+    const meshes = getMeshList();
+    $("vcMeshPick").replaceChildren(
+      ...(meshes.length ? meshes.map((m) => new Option(m.name, m.name)) : [new Option("— no meshes —", "")]),
+    );
+
+    if (!comp) return;
+    $("vcName").value = comp.name;
+    $("vcSimType").value = comp.simType;
+    const isMesh = comp.simType === "mesh_cloth";
+    $("vcBoneSetupBox").classList.toggle("hidden", isMesh);
+    $("vcMeshSetupBox").classList.toggle("hidden", !isMesh);
+    $("vcSpringAcc").open = comp.simType === "spring_bone";
+
+    if (isMesh) {
+      if (comp.sourceMeshes[0]) $("vcMeshPick").value = comp.sourceMeshes[0];
+      updateMeshStats();
+    } else {
+      const renderChips = (el, list, isExcl) => {
+        if (!list.length) {
+          el.innerHTML = `<span style="font-size:10px;color:var(--dim);padding:2px 4px">${isExcl ? "None excluded" : "Add root bones below"}</span>`;
+          return;
+        }
+        el.replaceChildren(...list.map((bName) => {
+          const chip = document.createElement("span");
+          chip.className = "vcchip" + (isExcl ? " excl" : "");
+          chip.textContent = bName;
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.textContent = "×";
+          rm.onclick = () => updateSelectedComp((c) => {
+            if (isExcl) c.excludedBones = c.excludedBones.filter((x) => x !== bName);
+            else c.rootBones = c.rootBones.filter((x) => x !== bName);
+          });
+          chip.append(rm);
+          return chip;
+        }));
+      };
+      renderChips($("vcRootBoneList"), comp.rootBones || [], false);
+      renderChips($("vcExclBoneList"), comp.excludedBones || [], true);
+    }
+  }
+
+  // ---- Colliders Tab (Tapered Capsules + Outside/Inside) ----
+  function renderCollidersTab() {
+    const cols = getCols();
+    const listEl = $("physColList");
+    if (!cols.length) {
+      listEl.innerHTML = `<p style="padding:4px 2px">No body colliders. Click <b>Auto Body Colliders</b> to add Head, Chest, Tapered Thighs, Arms &amp; Floor.</p>`;
+    } else {
+      listEl.replaceChildren(...cols.map((c, idx) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "part" + (idx === selectedColIdx ? " sel" : "");
+        const boundLabel = (c.bound === "inside" || c.limitOuter) ? "Inside" : "Outside";
+        const rTxt = c.type === "capsule" && Math.abs((c.radiusEnd ?? c.radius) - c.radius) > 1e-4
+          ? `${(c.radius * 100).toFixed(1)}→${((c.radiusEnd ?? c.radius) * 100).toFixed(1)} cm`
+          : `${(c.radius * 100).toFixed(1)} cm`;
+        b.innerHTML = `<div class="text"><b>${c.name || c.type}</b><small>${COLLIDER_TYPES[c.type]?.label || c.type} · ${c.bone} · ${rTxt} · ${boundLabel}</small></div>`;
+        b.onclick = () => {
+          selectedColIdx = idx;
+          renderCollidersTab();
+          updateOverlay();
+        };
+        return b;
+      }));
+    }
+
+    const col = selectedColIdx >= 0 ? cols[selectedColIdx] : null;
+    $("physColEdit").classList.toggle("hidden", !col);
+    if (!col) return;
+    $("physColName").textContent = col.name || col.type;
+    $("physColType").value = col.type;
+    $("physColBone").value = COLLIDER_DRIVING_BONES.includes(col.bone) ? col.bone : "SKEL_Spine3";
+    $("physColBound").value = (col.bound === "inside" || col.limitOuter) ? "inside" : "outside";
+    $("physColRadius").value = String(+(col.radius * 100).toFixed(1));
+    $("physColRadiusVal").textContent = `${(col.radius * 100).toFixed(1)} cm`;
+    const rEnd = Number.isFinite(col.radiusEnd) ? col.radiusEnd : col.radius;
+    $("physColRadiusEnd").value = String(+(rEnd * 100).toFixed(1));
+    $("physColRadiusEndVal").textContent = `${(rEnd * 100).toFixed(1)} cm`;
+    $("physColLen").value = String(Math.round((col.length || 0) * 100));
+    $("physColLenVal").textContent = `${Math.round((col.length || 0) * 100)} cm`;
+    const off = col.offset || [0, 0, 0];
+    $("physColOffX").value = String(+(off[0] * 100).toFixed(1));
+    $("physColOffXVal").textContent = `${(off[0] * 100).toFixed(1)} cm`;
+    $("physColOffY").value = String(+(off[1] * 100).toFixed(1));
+    $("physColOffYVal").textContent = `${(off[1] * 100).toFixed(1)} cm`;
+    $("physColOffZ").value = String(+(off[2] * 100).toFixed(1));
+    $("physColOffZVal").textContent = `${(off[2] * 100).toFixed(1)} cm`;
+  }
+
+  const updateSelectedCol = (fn) => {
+    const cols = getCols();
+    if (selectedColIdx < 0 || selectedColIdx >= cols.length) return;
+    const copy = structuredClone(cols[selectedColIdx]);
+    fn(copy);
+    const next = cols.map((c, i) => (i === selectedColIdx ? makeBodyCollider(copy) : c));
+    ctx.setColliders(next);
+    renderCollidersTab();
+    updateOverlay();
   };
 
   $("physAutoCols").onclick = () => {
-    const generated = autoBodyColliders(ctx.target(), ctx.fitted?.());
-    chosenCol = generated.length ? 0 : -1;
-    showCols = true;
-    ctx.setColliders(generated);
-    render();
-    ctx.status(`Generated ${generated.length} anatomical GTA VI body colliders (head, chest, ribcage plane, pelvis, thighs, arms & floor).`, false, true);
+    const target = ctx.target();
+    if (!target) return;
+    const cols = autoBodyColliders(target, ctx.fitted());
+    selectedColIdx = cols.length ? 0 : -1;
+    ctx.setColliders(cols);
+    renderCollidersTab();
+    updateOverlay();
+    ctx.status(`Generated ${cols.length} tapered VicePhysics body colliders.`, false, true);
   };
   $("physAddCol").onclick = () => {
-    const cols = ctx.colliders?.() || [];
-    const next = [...cols, makeBodyCollider({ name: `Collider ${cols.length + 1}`, type: "sphere", bone: "SKEL_Spine3", radius: 0.10 })];
-    chosenCol = next.length - 1;
-    showCols = true;
-    ctx.setColliders(next);
-    render();
+    const cols = [...getCols(), makeBodyCollider({ type: "capsule", name: "Tapered Capsule", bone: "SKEL_L_Thigh", radius: 0.09, radiusEnd: 0.07, length: 0.28 })];
+    selectedColIdx = cols.length - 1;
+    ctx.setColliders(cols);
+    renderCollidersTab();
+    updateOverlay();
   };
   $("physClearCols").onclick = () => {
-    chosenCol = -1;
+    selectedColIdx = -1;
     ctx.setColliders([]);
-    render();
-    ctx.status("Cleared body colliders.");
+    renderCollidersTab();
+    updateOverlay();
+  };
+  $("physColRemove").onclick = () => {
+    const cols = getCols().filter((_, i) => i !== selectedColIdx);
+    selectedColIdx = Math.min(selectedColIdx, cols.length - 1);
+    ctx.setColliders(cols);
+    renderCollidersTab();
+    updateOverlay();
+  };
+  $("physColType").onchange = () => updateSelectedCol((c) => { c.type = $("physColType").value; });
+  $("physColBone").onchange = () => updateSelectedCol((c) => { c.bone = $("physColBone").value; });
+  $("physColBound").onchange = () => updateSelectedCol((c) => {
+    c.bound = $("physColBound").value === "inside" ? "inside" : "outside";
+    c.limitOuter = c.bound === "inside";
+  });
+  const bindColRange = (id, fmt, apply) => {
+    $(id).oninput = () => { $(`${id}Val`).textContent = fmt(Number($(id).value)); };
+    $(id).onchange = () => updateSelectedCol((c) => apply(c, Number($(id).value)));
+  };
+  bindColRange("physColRadius", (v) => `${v.toFixed(1)} cm`, (c, v) => { c.radius = v * 0.01; });
+  bindColRange("physColRadiusEnd", (v) => `${v.toFixed(1)} cm`, (c, v) => { c.radiusEnd = v * 0.01; });
+  bindColRange("physColLen", (v) => `${Math.round(v)} cm`, (c, v) => { c.length = v * 0.01; });
+  bindColRange("physColOffX", (v) => `${v.toFixed(1)} cm`, (c, v) => { c.offset[0] = v * 0.01; });
+  bindColRange("physColOffY", (v) => `${v.toFixed(1)} cm`, (c, v) => { c.offset[1] = v * 0.01; });
+  bindColRange("physColOffZ", (v) => `${v.toFixed(1)} cm`, (c, v) => { c.offset[2] = v * 0.01; });
+
+  function renderAdvanced() {
+    const comps = getComps();
+    $("physCompSelect").replaceChildren(
+      ...(comps.length
+        ? comps.map((c, i) => new Option(`${c.enabled === false ? "○ " : "● "}${c.name} (${SIM_TYPES[c.simType]?.label || c.simType})`, String(i)))
+        : [new Option("— no simulation groups —", "")]),
+    );
+    const cur = getSelComp();
+    if (cur) $("physCompSelect").value = String(selectedCompIdx);
+    $("physCompRemove").disabled = !cur;
+    $("physNoCompHint").classList.toggle("hidden", !!cur);
+    $("physParamsWrap").classList.toggle("hidden", !cur);
+
+    if (cur) {
+      for (const sync of paramSyncs) sync(cur);
+      for (const sync of curveBindings) sync(cur);
+      renderSetupTab(cur);
+    }
+    renderCollidersTab();
+  }
+
+  function renderModeView() {
+    const mode = currentMode();
+    $("physModeSimple").classList.toggle("on", mode === "simple");
+    $("physModeAdvanced").classList.toggle("on", mode === "advanced");
+    $("physSimpleView").classList.toggle("hidden", mode !== "simple");
+    $("physAdvView").classList.toggle("hidden", mode !== "advanced");
+  }
+
+  $("physModeSimple").onclick = () => {
+    ctx.setMode("simple");
+    renderModeView();
+    renderSimpleMode();
+    ctx.status("Switched to Simple VicePhysics Mode.");
+  };
+  $("physModeAdvanced").onclick = () => {
+    ctx.setMode("advanced");
+    renderModeView();
+    renderAdvanced();
+    ctx.status("Switched to Advanced ViceCloth & Spring Bone Inspector.");
   };
 
-  $("physAutoLinks").onclick = () => {
-    const generated = autoBoneConstraints(ctx.entries(), ctx.source(), ctx.fitted?.());
-    chosenLink = generated.length ? 0 : -1;
-    showLinks = true;
-    ctx.setConstraints(generated);
-    render();
-    ctx.status(generated.length
-      ? `Linked ${generated.length} XPBD skirt/cloth/hair bone constraint${generated.length === 1 ? "" : "s"}.`
-      : "No adjacent cloth/skirt/hair pairs found automatically. Use + Link to pair two mapped bones manually.");
-  };
-  $("physAddLink").onclick = () => {
-    const entries = ctx.entries();
-    if (entries.length < 2) return;
-    const links = ctx.constraints?.() || [];
-    const next = [...links, {
-      id: `xpbd_${Date.now().toString(36)}`,
-      boneA: entries[0].gameBone,
-      boneB: entries[1].gameBone,
-      restLength: 0.14,
-      compliance: "leather",
-    }];
-    chosenLink = next.length - 1;
-    showLinks = true;
-    ctx.setConstraints(next);
-    render();
-  };
-  $("physClearLinks").onclick = () => {
-    chosenLink = -1;
-    ctx.setConstraints([]);
-    render();
-    ctx.status("Cleared XPBD bone links.");
-  };
-
+  // Overlay & preview controls
+  $("physShowCols").onchange = () => { showCols = $("physShowCols").checked; updateOverlay(); };
+  $("physShowLinks").onchange = () => { showLinks = $("physShowLinks").checked; updateOverlay(); };
   $("physShake").onclick = () => ctx.shake();
-  $("physWind")?.addEventListener("click", () => {
+  $("physWind").onclick = () => {
     windOn = !windOn;
-    ctx.setWind?.(windOn);
-    render();
-    ctx.status(windOn ? "Ambient wind preview enabled." : "Ambient wind preview stopped.");
-  });
-  $("physResetPose")?.addEventListener("click", () => {
-    ctx.resetPose?.();
-    ctx.status("Reset dynamic physics preview to rest pose.");
-  });
-  $("physClose").onclick = $("physDone").onclick = () => panel.close();
-  return panel;
+    $("physWind").classList.toggle("on", windOn);
+    ctx.setWind(windOn);
+  };
+  $("physResetPose").onclick = () => ctx.resetPose();
+  $("physClose").onclick = () => close();
+  $("physDone").onclick = () => close();
+
+  function refresh() {
+    const comps = getComps();
+    const entries = ctx.entries?.() || [];
+    $("physCount").textContent = `${comps.length} grp · ${entries.length} nodes`;
+    renderModeView();
+    if (currentMode() === "simple") renderSimpleMode();
+    else renderAdvanced();
+    updateOverlay();
+  }
+
+  function open() {
+    if (!ctx.source()) return;
+    if (ctx.before && ctx.before() === false) return;
+    shown = true;
+    panel.classList.remove("hidden");
+    $("physBtn").classList.add("on");
+    refresh();
+  }
+
+  function close() {
+    if (!shown) return;
+    stopPainting();
+    shown = false;
+    panel.classList.add("hidden");
+    $("physBtn").classList.remove("on");
+    if (windOn) {
+      windOn = false;
+      $("physWind").classList.remove("on");
+      ctx.setWind(false);
+    }
+    ctx.viewer.setPhysicsOverlay(null, [], [], { showColliders: false, showLinks: false });
+    ctx.closed?.();
+  }
+
+  function forget() {
+    stopPainting();
+    selectedCompIdx = 0;
+    selectedColIdx = -1;
+    if (shown) close();
+  }
+
+  return {
+    get shown() { return shown; },
+    get painting() { return painter.active; },
+    open,
+    close,
+    refresh,
+    forget,
+    stopPainting,
+  };
 }

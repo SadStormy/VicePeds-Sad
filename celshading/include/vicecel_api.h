@@ -62,6 +62,12 @@ typedef struct ViceCelPedRegion {
     float emissiveTint[3];    // RGB emissive tint
     int32_t alphaMode;        // 0 = OPAQUE, 1 = MASK (cutout), 2 = BLEND (translucent)
     float alphaEdgeSmooth;    // 0..1
+    // ---- v2.1.0 additions (appended for C-ABI backwards compatibility) ----
+    float rimColor[3];        // Per-ped RGB anime rim color
+    float outlineColor[3];    // Per-ped RGB anime ink outline color
+    float pbrSpecular;        // 0..1 PBR specular micro-contrast boost
+    float clearcoat;          // 0..1 PBR clearcoat Fresnel sheen boost
+    int32_t shadingModel;     // 0 = PBR, 1 = Cel/Toon, 2 = Hybrid PBR+Cel
 } ViceCelPedRegion;
 
 typedef struct ViceCelStatus {
@@ -92,7 +98,7 @@ typedef struct ViceCelDiagnostics {
 
 typedef struct ViceCelApi {
     uint32_t apiVersion;      // >= VICECEL_API_VERSION_1 (2 = includes v2 Materials & Shading Loader hooks)
-    const char* modVersion;   // Semantic version string, e.g. "2.0.0"
+    const char* modVersion;   // Semantic version string, e.g. "2.1.0"
     int (*isReady)(void);
     void (*setEnabled)(int enabled);
     int (*getEnabled)(void);

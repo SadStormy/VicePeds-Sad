@@ -19,7 +19,7 @@ use vicerpf_core::hash::{joaat, name64};
 use vicerpf_core::rpf::Archive;
 use vicerpf_core::write::{self, Change};
 
-const VERSION: &str = "1.6.0";
+const VERSION: &str = "1.7.0";
 pub const LIKE: &str = "cs_lance_the_dancer"; // whose place in the lists a new person's is a copy of, and whose outfit
 pub const LIKE_WOMAN: &str = "cs_alicia"; // a woman's: one of the 906 on ambient_femalebody, Lucia's skeleton
 const LIKE_OUTFIT: u32 = 0x56E2_1FF9;
@@ -263,12 +263,19 @@ fn summarize_materials(obj: &serde_json::Map<String, Value>) -> Value {
     let mut emissive_scale = obj.get("emissiveScale").and_then(Value::as_f64).unwrap_or(0.0);
     let mut emissive_color = obj.get("emissiveColor").cloned().unwrap_or_else(|| json!([1.0, 1.0, 1.0]));
     let mut has_cel = obj.get("hasCel").and_then(Value::as_bool).unwrap_or(false);
+    let mut has_hybrid = obj.get("shadingModel").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("hybrid"));
+    let mut has_pbr_non_cel = false;
     let mut cel_prio: i32 = if has_cel { 0 } else { -1 };
     let mut cel_bands = obj.get("celBands").and_then(Value::as_f64).unwrap_or(3.0);
     let mut cel_smooth = obj.get("celSmoothness").and_then(Value::as_f64).unwrap_or(0.08);
     let mut cel_rim = obj.get("celRim").and_then(Value::as_f64).unwrap_or(0.0);
     let mut cel_outline = obj.get("celOutline").and_then(Value::as_f64).unwrap_or(0.0);
     let mut cel_shadow = obj.get("celShadowTint").cloned().unwrap_or_else(|| json!([0.80, 0.76, 0.92]));
+    let mut cel_rim_color = obj.get("celRimColor").cloned().unwrap_or_else(|| json!([1.0, 0.96, 0.92]));
+    let mut cel_outline_color = obj.get("celOutlineColor").cloned().unwrap_or_else(|| json!([0.06, 0.05, 0.08]));
+    let mut pbr_specular = obj.get("pbrSpecular").and_then(Value::as_f64).unwrap_or(0.20);
+    let mut ao_strength = obj.get("aoStrength").and_then(Value::as_f64).unwrap_or(1.0);
+    let mut clearcoat = obj.get("clearcoat").and_then(Value::as_f64).unwrap_or(0.0);
     let mut blend_count = 0usize;
     let mut blend_sum = 0.0f64;
     let mut total_mats = 0usize;
@@ -298,7 +305,23 @@ fn summarize_materials(obj: &serde_json::Map<String, Value>) -> Value {
             emissive_scale = e;
             if let Some(c) = v.get("emissiveColor") { emissive_color = c.clone(); }
         }
-        if v.get("celEnabled").and_then(Value::as_bool).unwrap_or(false) {
+        if let Some(sp) = v.get("specular").and_then(Value::as_f64) {
+            pbr_specular = pbr_specular.max(sp);
+        }
+        if let Some(cc) = v.get("clearcoat").and_then(Value::as_f64) {
+            clearcoat = clearcoat.max(cc);
+        }
+        if let Some(ao) = v.get("aoStrength").and_then(Value::as_f64) {
+            ao_strength = ao_strength.min(ao.clamp(0.0, 1.0));
+        }
+        let sm = v.get("shadingModel").and_then(Value::as_str).unwrap_or("");
+        if sm.eq_ignore_ascii_case("hybrid") {
+            has_hybrid = true;
+        }
+        let mat_cel = v.get("celEnabled").and_then(Value::as_bool).unwrap_or(false)
+            || sm.eq_ignore_ascii_case("cel")
+            || sm.eq_ignore_ascii_case("hybrid");
+        if mat_cel {
             has_cel = true;
             let prio = match v.get("preset").and_then(Value::as_str).unwrap_or("") {
                 "cel_skin" => 3,
@@ -311,17 +334,33 @@ fn summarize_materials(obj: &serde_json::Map<String, Value>) -> Value {
                 cel_bands = v.get("celBands").and_then(Value::as_f64).unwrap_or(cel_bands);
                 cel_smooth = v.get("celSmoothness").and_then(Value::as_f64).unwrap_or(cel_smooth);
                 if let Some(sh) = v.get("celShadowTint") { cel_shadow = sh.clone(); }
+                if let Some(rc) = v.get("celRimColor") { cel_rim_color = rc.clone(); }
+                if let Some(oc) = v.get("celOutlineColor") { cel_outline_color = oc.clone(); }
             }
             cel_rim = cel_rim.max(v.get("celRim").and_then(Value::as_f64).unwrap_or(0.45));
             cel_outline = cel_outline.max(v.get("celOutline").and_then(Value::as_f64).unwrap_or(0.45));
+        } else {
+            has_pbr_non_cel = true;
         }
     }
+
+    let shading_model = if has_hybrid || (has_cel && has_pbr_non_cel && clearcoat > 0.25) {
+        "hybrid"
+    } else if has_cel {
+        "cel"
+    } else {
+        "pbr"
+    };
 
     let whole_body_opacity = explicit_whole.unwrap_or_else(|| {
         if total_mats > 0 && blend_count == total_mats { blend_sum / blend_count as f64 } else { 1.0 }
     });
 
     json!({
+        "shadingModel": shading_model,
+        "pbrSpecular": pbr_specular,
+        "aoStrength": ao_strength,
+        "clearcoat": clearcoat,
         "hasAlpha": alpha_mode != "OPAQUE",
         "alphaMode": alpha_mode,
         "minOpacity": min_opacity,
@@ -340,6 +379,8 @@ fn summarize_materials(obj: &serde_json::Map<String, Value>) -> Value {
         "celRim": cel_rim,
         "celOutline": cel_outline,
         "celShadowTint": cel_shadow,
+        "celRimColor": cel_rim_color,
+        "celOutlineColor": cel_outline_color,
         "presets": Value::Object(raw_presets.clone()),
     })
 }
@@ -580,11 +621,15 @@ mod tests {
     #[test]
     fn summarize_materials_captures_alpha_sss_emissive_cel() {
         let raw = json!({
-            "Skin": { "preset": "cel_skin", "subsurface": 0.65, "sssRadius": 0.55, "sssTint": [1.0, 0.36, 0.22], "celEnabled": true, "celBands": 3.0, "celRim": 0.55, "celOutline": 0.45 },
+            "Skin": { "preset": "cel_skin", "shadingModel": "hybrid", "specular": 0.62, "clearcoat": 0.35, "aoStrength": 0.85, "subsurface": 0.65, "sssRadius": 0.55, "sssTint": [1.0, 0.36, 0.22], "celEnabled": true, "celBands": 3.0, "celRim": 0.55, "celOutline": 0.45, "celRimColor": [0.95, 0.88, 1.0], "celOutlineColor": [0.12, 0.08, 0.16] },
             "Hair": { "preset": "cel_hair", "alphaMode": "MASK", "alphaCutoff": 0.45, "celEnabled": true, "celBands": 3.0 },
             "Visor": { "preset": "emissive", "emissive": 2.4, "emissiveColor": [0.1, 0.9, 1.0] }
         });
         let s = summarize_materials(raw.as_object().unwrap());
+        assert_eq!(s["shadingModel"], "hybrid");
+        assert!((s["pbrSpecular"].as_f64().unwrap() - 0.62).abs() < 1e-6);
+        assert!((s["clearcoat"].as_f64().unwrap() - 0.35).abs() < 1e-6);
+        assert!((s["aoStrength"].as_f64().unwrap() - 0.85).abs() < 1e-6);
         assert_eq!(s["hasAlpha"], true);
         assert_eq!(s["alphaMode"], "MASK");
         assert_eq!(s["hasSss"], true);
@@ -593,5 +638,7 @@ mod tests {
         assert!((s["emissiveScale"].as_f64().unwrap() - 2.4).abs() < 1e-6);
         assert_eq!(s["hasCel"], true);
         assert!((s["celRim"].as_f64().unwrap() - 0.55).abs() < 1e-6);
+        assert_eq!(s["celRimColor"], json!([0.95, 0.88, 1.0]));
+        assert_eq!(s["celOutlineColor"], json!([0.12, 0.08, 0.16]));
     }
 }

@@ -6,7 +6,9 @@ import { isNormalMap, isPicture, loadPicture, matchPictures, nearPictures, pictu
 import {
   MATERIAL_PRESETS,
   PRESET_LIST,
+  exportMaterialsJson,
   hexToRgb01,
+  importMaterialsJson,
   inspectImageAlpha,
   pbrRole,
   resolveMaterialPreset,
@@ -25,8 +27,10 @@ const MAP_CHANNELS = [
   { id: "normal", label: "Normal", prop: "normalMap", isColour: false, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
   { id: "roughness", label: "Roughness", prop: "roughnessMap", isColour: false, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
   { id: "metallic", label: "Metallic", prop: "metalnessMap", isColour: false, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
+  { id: "ao", label: "Ambient Occlusion", prop: "aoMap", isColour: false, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
   { id: "alpha", label: "Alpha (PNG)", prop: "alphaMap", isColour: false, accept: ".png,.webp,.tga,.tif,.tiff,.gif,.jpg,.jpeg" },
   { id: "emissive", label: "Emissive", prop: "emissiveMap", isColour: true, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
+  { id: "toon", label: "Toon Ramp LUT", prop: "toonRampMap", isColour: true, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
   { id: "orm", label: "ORM Packed", prop: "orm", isColour: false, accept: ".png,.jpg,.jpeg,.webp,.tga,.tif,.tiff,.bmp" },
 ];
 
@@ -68,7 +72,7 @@ export function texturePanel(ctx) {
     past.push({ fixed: ctx.source().fixed || ctx.source().partly, wore: ctx.source().meshes.map((m) => [m, m.material]) });
     if (past.length > 60) past.shift();
   }
-  // PICTURES: { colour, normal, roughness, metallic, orm, emissive, alpha } textures; null takes one off, undefined leaves it.
+  // PICTURES: { colour, normal, roughness, metallic, ao, orm, emissive, alpha, toon } textures; null takes one off, undefined leaves it.
   function wear(part, pictures) {
     const was = part.material, bottom = fromBottom(ctx.source());
     const now = new THREE.MeshStandardMaterial({
@@ -80,6 +84,8 @@ export function texturePanel(ctx) {
       normalMap: was.normalMap || null,
       roughnessMap: was.roughnessMap || null,
       metalnessMap: was.metalnessMap || null,
+      aoMap: was.aoMap || null,
+      aoMapIntensity: was.aoMapIntensity ?? 1,
       emissiveMap: was.emissiveMap || null,
       alphaMap: was.alphaMap || null,
       emissiveIntensity: was.emissiveIntensity ?? 1,
@@ -105,10 +111,12 @@ export function texturePanel(ctx) {
     if (pictures.orm !== undefined) {
       assign("roughnessMap", pictures.orm);
       assign("metalnessMap", pictures.orm);
+      assign("aoMap", pictures.orm);
       if (pictures.orm) now.roughness = 1, now.metalness = 1;
     } else {
       assign("roughnessMap", pictures.roughness);
       assign("metalnessMap", pictures.metallic);
+      assign("aoMap", pictures.ao);
       if (pictures.roughness && now.roughness < 0.05) now.roughness = 1;
       if (pictures.metallic && now.metalness < 0.05) now.metalness = 1;
     }
@@ -119,6 +127,9 @@ export function texturePanel(ctx) {
     }
     assign("alphaMap", pictures.alpha);
     if (pictures.alpha) now.alphaTest = Math.max(now.alphaTest || 0, 0.5);
+    if (pictures.toon !== undefined) {
+      now.userData = { ...(now.userData || {}), toonRampMap: pictures.toon || null };
+    }
     if (pictures.colour) now.color.setRGB(1, 1, 1);
     if (pictures.normal) now.normalScale.set(1, !bottom && was.normalMap && was.normalScale ? Math.sign(was.normalScale.y) || 1 : bottom ? 1 : -1);
     for (const mesh of part.meshes) mesh.material = Array.isArray(mesh.material) ? mesh.material.map((m) => (m === was ? now : m)) : now;
@@ -440,6 +451,7 @@ export function texturePanel(ctx) {
   function textureForChannel(mat, ch) {
     if (!mat) return null;
     if (ch.id === "orm") return mat.roughnessMap && mat.roughnessMap === mat.metalnessMap ? mat.roughnessMap : null;
+    if (ch.id === "toon") return mat.userData?.toonRampMap || null;
     return mat[ch.prop] || null;
   }
   function applyPresetToMaterial(p, next) {
@@ -447,6 +459,10 @@ export function texturePanel(ctx) {
     if (!m) return;
     if ("roughness" in m) m.roughness = next.roughness;
     if ("metalness" in m) m.metalness = next.metalness;
+    if (m.normalMap && m.normalScale && Number.isFinite(next.normalStrength)) {
+      m.normalScale.set((Math.sign(m.normalScale.x) || 1) * next.normalStrength, (Math.sign(m.normalScale.y) || 1) * next.normalStrength);
+    }
+    if ("aoMapIntensity" in m && Number.isFinite(next.aoStrength)) m.aoMapIntensity = next.aoStrength;
     if (m.emissive) {
       if (next.emissive > 0.01) {
         const ec = Array.isArray(next.emissiveColor) ? next.emissiveColor : [1, 1, 1];
@@ -610,6 +626,8 @@ export function texturePanel(ctx) {
       presetSel.value = p.resolved?.preset || "cloth";
       presetSel.disabled = busy;
     }
+    const shadeSel = $("texShadingModel");
+    if (shadeSel) shadeSel.value = p.resolved?.shadingModel || (p.resolved?.celEnabled ? "cel" : "pbr"), shadeSel.disabled = busy;
     const alphaSel = $("texAlphaMode");
     if (alphaSel) alphaSel.value = p.resolved?.alphaMode || "OPAQUE", alphaSel.disabled = busy;
     const celChk = $("texCel");
@@ -629,16 +647,25 @@ export function texturePanel(ctx) {
     setSlider("texRough", "texRoughVal", p.resolved?.roughness ?? 0.85);
     setSlider("texMetal", "texMetalVal", p.resolved?.metalness ?? 0.0);
     setSlider("texSpec", "texSpecVal", p.resolved?.specular ?? 0.20);
+    setSlider("texNormStr", "texNormStrVal", p.resolved?.normalStrength ?? 1.0);
+    setSlider("texAoStr", "texAoStrVal", p.resolved?.aoStrength ?? 1.0);
+    setSlider("texClearcoat", "texClearcoatVal", p.resolved?.clearcoat ?? 0.0);
     setSlider("texOpacity", "texOpacityVal", p.resolved?.opacity ?? 1.0);
     setSlider("texSss", "texSssVal", p.resolved?.subsurface ?? 0.0);
     setSlider("texEmis", "texEmisVal", p.resolved?.emissive ?? 0.0);
     setSlider("texCelBands", "texCelBandsVal", p.resolved?.celBands ?? 3, (x) => Number(x).toFixed(1));
+    setSlider("texCelSmooth", "texCelSmoothVal", p.resolved?.celSmoothness ?? 0.08);
     setSlider("texCelRim", "texCelRimVal", p.resolved?.celRim ?? 0.45);
     setSlider("texCelOutline", "texCelOutlineVal", p.resolved?.celOutline ?? 0.45);
-    const emisCol = $("texEmisCol");
-    if (emisCol) emisCol.value = rgb01ToHex(p.resolved?.emissiveColor), emisCol.disabled = busy;
-    const sssCol = $("texSssCol");
-    if (sssCol) sssCol.value = rgb01ToHex(p.resolved?.sssTint), sssCol.disabled = busy;
+    const setColor = (id, rgb) => {
+      const el = $(id);
+      if (el) el.value = rgb01ToHex(rgb), el.disabled = busy;
+    };
+    setColor("texEmisCol", p.resolved?.emissiveColor);
+    setColor("texSssCol", p.resolved?.sssTint);
+    setColor("texCelShadowCol", p.resolved?.celShadowTint);
+    setColor("texCelRimCol", p.resolved?.celRimColor);
+    setColor("texCelOutlineCol", p.resolved?.celOutlineColor);
 
     const order = { colour: 0, "": 0, normal: 1, other: 2 }, seen = new Set();
     const tray = [...given].reverse().concat(around).filter((f) => !seen.has(f.name) && seen.add(f.name))
@@ -686,6 +713,11 @@ export function texturePanel(ctx) {
     const base = MATERIAL_PRESETS[e.target.value] || MATERIAL_PRESETS.cloth;
     updateMaterialOverride(parts[chosen], { ...base, preset: base.id });
   });
+  $("texShadingModel")?.addEventListener("change", (e) => {
+    if (chosen === null || busy) return;
+    const shadingModel = e.target.value;
+    updateMaterialOverride(parts[chosen], { shadingModel, celEnabled: shadingModel !== "pbr" });
+  });
   $("texAlphaMode")?.addEventListener("change", (e) => {
     if (chosen === null || busy) return;
     const alphaMode = e.target.value;
@@ -695,7 +727,9 @@ export function texturePanel(ctx) {
   });
   $("texCel")?.addEventListener("change", (e) => {
     if (chosen === null || busy) return;
-    updateMaterialOverride(parts[chosen], { celEnabled: !!e.target.checked });
+    const on = !!e.target.checked;
+    const curModel = parts[chosen].resolved?.shadingModel || "pbr";
+    updateMaterialOverride(parts[chosen], { celEnabled: on, shadingModel: on ? (curModel === "hybrid" ? "hybrid" : "cel") : "pbr" });
   });
   $("texInvRough")?.addEventListener("change", (e) => {
     if (chosen === null || busy) return;
@@ -713,10 +747,14 @@ export function texturePanel(ctx) {
     ["texRough", "roughness"],
     ["texMetal", "metalness"],
     ["texSpec", "specular"],
+    ["texNormStr", "normalStrength"],
+    ["texAoStr", "aoStrength"],
+    ["texClearcoat", "clearcoat"],
     ["texOpacity", "opacity"],
     ["texSss", "subsurface"],
     ["texEmis", "emissive"],
     ["texCelBands", "celBands"],
+    ["texCelSmooth", "celSmoothness"],
     ["texCelRim", "celRim"],
     ["texCelOutline", "celOutline"],
   ]) {
@@ -725,15 +763,48 @@ export function texturePanel(ctx) {
       updateMaterialOverride(parts[chosen], { [key]: parseFloat(e.target.value) });
     });
   }
-  $("texEmisCol")?.addEventListener("input", (e) => {
-    if (chosen === null || busy) return;
-    const rgb = hexToRgb01(e.target.value);
-    if (rgb) updateMaterialOverride(parts[chosen], { emissiveColor: rgb });
+  for (const [id, key] of [
+    ["texEmisCol", "emissiveColor"],
+    ["texSssCol", "sssTint"],
+    ["texCelShadowCol", "celShadowTint"],
+    ["texCelRimCol", "celRimColor"],
+    ["texCelOutlineCol", "celOutlineColor"],
+  ]) {
+    $(id)?.addEventListener("input", (e) => {
+      if (chosen === null || busy) return;
+      const rgb = hexToRgb01(e.target.value);
+      if (rgb) updateMaterialOverride(parts[chosen], { [key]: rgb });
+    });
+  }
+  $("texExportJson")?.addEventListener("click", () => {
+    if (busy || !ctx.source()) return;
+    const json = exportMaterialsJson(ctx.source(), ctx.materials?.() || new Map());
+    const blob = new Blob([json], { type: "application/json" });
+    const a = document.createElement("a");
+    const stem = (ctx.source()?.name || "character").replace(/[^A-Za-z0-9_-]+/g, "_").toLowerCase();
+    a.href = URL.createObjectURL(blob);
+    a.download = `${stem}_materials.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    ctx.status(`Saved ${stem}_materials.json (${parts.length} materials).`, false, true);
   });
-  $("texSssCol")?.addEventListener("input", (e) => {
-    if (chosen === null || busy) return;
-    const rgb = hexToRgb01(e.target.value);
-    if (rgb) updateMaterialOverride(parts[chosen], { sssTint: rgb });
+  $("texImportJson")?.addEventListener("click", () => $("texJsonInput")?.click());
+  $("texJsonInput")?.addEventListener("change", async () => {
+    const inp = $("texJsonInput");
+    const file = inp?.files?.[0];
+    if (inp) inp.value = "";
+    if (!file || busy) return;
+    try {
+      const map = importMaterialsJson(await file.text());
+      for (const [k, v] of map.entries()) ctx.setMaterial?.(k, v);
+      findParts();
+      for (const p of parts) applyPresetToMaterial(p, p.resolved);
+      ctx.changed(true);
+      show();
+      ctx.status(`Loaded ${file.name} (${map.size} PBR & Cel material profiles).`, false, true);
+    } catch (e) {
+      ctx.status(`Could not load material JSON: ${e.message}`, true);
+    }
   });
   $("texAutoMat")?.addEventListener("click", () => {
     if (busy || !ctx.source()) return;

@@ -332,6 +332,14 @@ int parseAlphaMode(const std::string& str) {
     return 0;
 }
 
+int parseShadingModel(const std::string& str) {
+    std::string lo = str;
+    for (char& c : lo) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lo == "cel" || lo == "toon" || lo == "anime") return 1;
+    if (lo == "hybrid" || lo == "pbr_cel") return 2;
+    return 0;
+}
+
 bool equalsIgnoreCase(const std::string& a, const std::string& b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i) {
@@ -408,6 +416,8 @@ void summarizePresetsMap(const std::string& presetsObj, ParsedMaterialSummary& m
     float metalSum = 0.0f;
     int metalCount = 0;
     int celPrio = mp.hasCel ? 0 : -1;
+    bool hasHybrid = (mp.shadingModel == 2);
+    bool hasPbrNonCel = false;
 
     while (i < presetsObj.size()) {
         skipWs(presetsObj, i);
@@ -430,13 +440,28 @@ void summarizePresetsMap(const std::string& presetsObj, ParsedMaterialSummary& m
                     ++roughCount;
                 }
             }
-            if (extractJsonFieldRaw(itemRaw, "metallic", val)) {
+            if (extractJsonFieldRaw(itemRaw, "metalness", val) || extractJsonFieldRaw(itemRaw, "metallic", val)) {
                 size_t p = 0;
                 float fv = 0.0f;
                 if (readFloat(val, p, fv)) {
                     metalSum += clampf(fv, 0.0f, 1.0f);
                     ++metalCount;
                 }
+            }
+            if (extractJsonFieldRaw(itemRaw, "specular", val)) {
+                size_t p = 0;
+                float fv = 0.2f;
+                if (readFloat(val, p, fv)) mp.pbrSpecular = std::max(mp.pbrSpecular, clampf(fv, 0.0f, 1.0f));
+            }
+            if (extractJsonFieldRaw(itemRaw, "clearcoat", val)) {
+                size_t p = 0;
+                float fv = 0.0f;
+                if (readFloat(val, p, fv)) mp.clearcoat = std::max(mp.clearcoat, clampf(fv, 0.0f, 1.0f));
+            }
+            if (extractJsonFieldRaw(itemRaw, "aoStrength", val)) {
+                size_t p = 0;
+                float fv = 1.0f;
+                if (readFloat(val, p, fv)) mp.aoStrength = std::min(mp.aoStrength, clampf(fv, 0.0f, 1.0f));
             }
             if (extractJsonFieldRaw(itemRaw, "alphaMode", val)) {
                 size_t p = 0;
@@ -497,46 +522,64 @@ void summarizePresetsMap(const std::string& presetsObj, ParsedMaterialSummary& m
                     }
                 }
             }
-            if (extractJsonFieldRaw(itemRaw, "celEnabled", val)) {
+            int matShading = 0;
+            if (extractJsonFieldRaw(itemRaw, "shadingModel", val)) {
                 size_t p = 0;
-                bool cel = false;
-                if (readBool(val, p, cel) && cel) {
-                    mp.hasCel = true;
-                    std::string pid;
-                    std::string tmp;
-                    if (extractJsonFieldRaw(itemRaw, "preset", tmp)) {
+                std::string sm;
+                if (readString(val, p, sm)) matShading = parseShadingModel(sm);
+            }
+            if (matShading == 2) hasHybrid = true;
+            bool cel = (matShading == 1 || matShading == 2);
+            if (!cel && extractJsonFieldRaw(itemRaw, "celEnabled", val)) {
+                size_t p = 0;
+                readBool(val, p, cel);
+            }
+            if (cel) {
+                mp.hasCel = true;
+                std::string pid;
+                std::string tmp;
+                if (extractJsonFieldRaw(itemRaw, "preset", tmp)) {
+                    size_t q = 0;
+                    readString(tmp, q, pid);
+                }
+                const int prio = (pid == "cel_skin") ? 3 : (pid == "cel_toon") ? 2 : (pid == "cel_hair") ? 1 : 0;
+                if (prio > celPrio) {
+                    celPrio = prio;
+                    if (extractJsonFieldRaw(itemRaw, "celBands", tmp)) {
                         size_t q = 0;
-                        readString(tmp, q, pid);
+                        float fv = mp.celBands;
+                        if (readFloat(tmp, q, fv)) mp.celBands = clampf(fv, 2.0f, 6.0f);
                     }
-                    const int prio = (pid == "cel_skin") ? 3 : (pid == "cel_toon") ? 2 : (pid == "cel_hair") ? 1 : 0;
-                    if (prio > celPrio) {
-                        celPrio = prio;
-                        if (extractJsonFieldRaw(itemRaw, "celBands", tmp)) {
-                            size_t q = 0;
-                            float fv = mp.celBands;
-                            if (readFloat(tmp, q, fv)) mp.celBands = clampf(fv, 2.0f, 6.0f);
-                        }
-                        if (extractJsonFieldRaw(itemRaw, "celSmoothness", tmp)) {
-                            size_t q = 0;
-                            float fv = mp.celSmoothness;
-                            if (readFloat(tmp, q, fv)) mp.celSmoothness = clampf(fv, 0.01f, 0.45f);
-                        }
-                        if (extractJsonFieldRaw(itemRaw, "celShadowTint", tmp)) {
-                            size_t q = 0;
-                            readFloat3(tmp, q, mp.celShadowTint);
-                        }
-                    }
-                    if (extractJsonFieldRaw(itemRaw, "celRim", tmp)) {
+                    if (extractJsonFieldRaw(itemRaw, "celSmoothness", tmp)) {
                         size_t q = 0;
-                        float fv = 0.45f;
-                        if (readFloat(tmp, q, fv)) mp.celRimStrength = std::max(mp.celRimStrength, clampf(fv, 0.0f, 1.5f));
+                        float fv = mp.celSmoothness;
+                        if (readFloat(tmp, q, fv)) mp.celSmoothness = clampf(fv, 0.01f, 0.45f);
                     }
-                    if (extractJsonFieldRaw(itemRaw, "celOutline", tmp)) {
+                    if (extractJsonFieldRaw(itemRaw, "celShadowTint", tmp)) {
                         size_t q = 0;
-                        float fv = 0.45f;
-                        if (readFloat(tmp, q, fv)) mp.outlineStrength = std::max(mp.outlineStrength, clampf(fv, 0.0f, 1.5f));
+                        readFloat3(tmp, q, mp.celShadowTint);
+                    }
+                    if (extractJsonFieldRaw(itemRaw, "celRimColor", tmp)) {
+                        size_t q = 0;
+                        readFloat3(tmp, q, mp.celRimColor);
+                    }
+                    if (extractJsonFieldRaw(itemRaw, "celOutlineColor", tmp)) {
+                        size_t q = 0;
+                        readFloat3(tmp, q, mp.celOutlineColor);
                     }
                 }
+                if (extractJsonFieldRaw(itemRaw, "celRim", tmp)) {
+                    size_t q = 0;
+                    float fv = 0.45f;
+                    if (readFloat(tmp, q, fv)) mp.celRimStrength = std::max(mp.celRimStrength, clampf(fv, 0.0f, 1.5f));
+                }
+                if (extractJsonFieldRaw(itemRaw, "celOutline", tmp)) {
+                    size_t q = 0;
+                    float fv = 0.45f;
+                    if (readFloat(tmp, q, fv)) mp.outlineStrength = std::max(mp.outlineStrength, clampf(fv, 0.0f, 1.5f));
+                }
+            } else {
+                hasPbrNonCel = true;
             }
         }
         skipWs(presetsObj, i);
@@ -546,6 +589,11 @@ void summarizePresetsMap(const std::string& presetsObj, ParsedMaterialSummary& m
     mp.presetCount = totalMats;
     if (roughCount > 0) mp.meanRoughness = roughSum / static_cast<float>(roughCount);
     if (metalCount > 0) mp.meanMetallic = metalSum / static_cast<float>(metalCount);
+    if (hasHybrid || (mp.hasCel && hasPbrNonCel && mp.clearcoat > 0.25f)) {
+        mp.shadingModel = 2;
+    } else if (mp.hasCel && mp.shadingModel == 0) {
+        mp.shadingModel = 1;
+    }
     if (!hasExplicitWhole && totalMats > 0 && blendCount == totalMats) {
         mp.wholeBodyOpacity = clampf(blendSum / static_cast<float>(blendCount), 0.05f, 1.0f);
     }
@@ -558,10 +606,17 @@ void inspectPhysicsMeta(const std::string& physJson, ParsedRigInfo& rig) {
     if (physJson[i] == '[') {
         rig.physicsBoneCount = countJsonItems(physJson);
         rig.physicsMode = 0;
+        rig.physicsSchemaVersion = 1;
         return;
     }
     if (physJson[i] != '{') return;
+    rig.physicsSchemaVersion = 2;
     std::string raw;
+    if (extractJsonFieldRaw(physJson, "version", raw)) {
+        size_t p = 0;
+        float fv = 2.0f;
+        if (readFloat(raw, p, fv) && fv >= 1.0f) rig.physicsSchemaVersion = static_cast<int>(fv);
+    }
     if (extractJsonFieldRaw(physJson, "mode", raw)) {
         size_t p = 0;
         std::string modeStr;
@@ -573,6 +628,41 @@ void inspectPhysicsMeta(const std::string& physJson, ParsedRigInfo& rig) {
     if (extractJsonFieldRaw(physJson, "bones", raw)) rig.physicsBoneCount = countJsonItems(raw);
     if (extractJsonFieldRaw(physJson, "colliders", raw)) rig.physicsColliderCount = countJsonItems(raw);
     if (extractJsonFieldRaw(physJson, "boneConstraints", raw)) rig.physicsLinkCount = countJsonItems(raw);
+
+    // v3 ViceCloth multi-group format: components[]
+    if (extractJsonFieldRaw(physJson, "components", raw) && !raw.empty() && raw[0] == '[') {
+        if (rig.physicsSchemaVersion < 3) rig.physicsSchemaVersion = 3;
+        size_t ci = 1;
+        int compCount = 0;
+        int boneTotal = 0;
+        int meshNodeTotal = 0;
+        int linkTotal = rig.physicsLinkCount;
+        while (ci < raw.size()) {
+            skipWs(raw, ci);
+            if (ci < raw.size() && raw[ci] == ']') break;
+            std::string compRaw;
+            if (!captureValueRaw(raw, ci, compRaw)) break;
+            if (!compRaw.empty() && compRaw[0] == '{') {
+                ++compCount;
+                std::string f;
+                if (extractJsonFieldRaw(compRaw, "bones", f)) boneTotal += countJsonItems(f);
+                if (extractJsonFieldRaw(compRaw, "proxyNodes", f)) {
+                    const int pn = countJsonItems(f);
+                    meshNodeTotal += pn;
+                    boneTotal += pn;
+                }
+                if (extractJsonFieldRaw(compRaw, "distanceEdges", f)) linkTotal += countJsonItems(f);
+                if (extractJsonFieldRaw(compRaw, "bendingTriangles", f)) linkTotal += countJsonItems(f);
+                if (extractJsonFieldRaw(compRaw, "boneConstraints", f)) linkTotal += countJsonItems(f);
+            }
+            skipWs(raw, ci);
+            if (ci < raw.size() && raw[ci] == ',') ++ci;
+        }
+        rig.clothComponentCount = compCount;
+        rig.meshClothNodeCount = meshNodeTotal;
+        if (boneTotal > rig.physicsBoneCount) rig.physicsBoneCount = boneTotal;
+        rig.physicsLinkCount = linkTotal;
+    }
 }
 
 void inspectFacialMeta(const std::string& facialJson, ParsedRigInfo& rig) {
@@ -753,6 +843,23 @@ bool parseSingleMaterialSummary(
             hasExplicitSummary = true;
         } else if (field == "celShadowTint" && readFloat3(matJson, i, mp.celShadowTint)) {
             hasExplicitSummary = true;
+        } else if (field == "celRimColor" && readFloat3(matJson, i, mp.celRimColor)) {
+            hasExplicitSummary = true;
+        } else if (field == "celOutlineColor" && readFloat3(matJson, i, mp.celOutlineColor)) {
+            hasExplicitSummary = true;
+        } else if (field == "shadingModel" && readString(matJson, i, sv)) {
+            mp.shadingModel = parseShadingModel(sv);
+            if (mp.shadingModel == 1 || mp.shadingModel == 2) mp.hasCel = true;
+            hasExplicitSummary = true;
+        } else if (field == "pbrSpecular" && readFloat(matJson, i, fv)) {
+            mp.pbrSpecular = clampf(fv, 0.0f, 1.0f);
+            hasExplicitSummary = true;
+        } else if (field == "aoStrength" && readFloat(matJson, i, fv)) {
+            mp.aoStrength = clampf(fv, 0.0f, 1.0f);
+            hasExplicitSummary = true;
+        } else if (field == "clearcoat" && readFloat(matJson, i, fv)) {
+            mp.clearcoat = clampf(fv, 0.0f, 1.0f);
+            hasExplicitSummary = true;
         } else if (field == "alphaMode" && readString(matJson, i, sv)) {
             mp.alphaMode = parseAlphaMode(sv);
             hasExplicitSummary = true;
@@ -785,6 +892,9 @@ bool parseSingleMaterialSummary(
         summarizePresetsMap(presetsRaw, mp, hasExplicitWhole);
     } else if (!hasExplicitSummary) {
         summarizePresetsMap(matJson, mp, false);
+    }
+    if (mp.hasCel && mp.shadingModel == 0) {
+        mp.shadingModel = 1;
     }
 
     out = std::move(mp);
@@ -1301,6 +1411,12 @@ void fillMaterialProfileC(const ParsedMaterialSummary& src, ViceMaterialProfileC
     std::snprintf(out.emissivePath, sizeof(out.emissivePath), "%s", src.emissivePath.c_str());
     std::snprintf(out.rampPath, sizeof(out.rampPath), "%s", src.rampPath.c_str());
     std::snprintf(out.sourceTag, sizeof(out.sourceTag), "%s", src.sourceTag.c_str());
+    out.shadingModel = src.shadingModel;
+    out.pbrSpecular = src.pbrSpecular;
+    out.aoStrength = src.aoStrength;
+    out.clearcoat = src.clearcoat;
+    std::memcpy(out.celRimColor, src.celRimColor, sizeof(out.celRimColor));
+    std::memcpy(out.celOutlineColor, src.celOutlineColor, sizeof(out.celOutlineColor));
 }
 
 void fillRigInfoC(const CharacterRecord& rec, ViceCharacterRigC& out) {
@@ -1325,6 +1441,9 @@ void fillRigInfoC(const CharacterRecord& rec, ViceCharacterRigC& out) {
     out.ikAnkleHeight = rec.ik.ankleHeight;
     out.ikHeelDrop = rec.ik.heelDrop;
     out.ikFootSoleOffsetCm = rec.ik.footSoleOffsetCm;
+    out.physicsSchemaVersion = rec.rig.physicsSchemaVersion;
+    out.clothComponentCount = rec.rig.clothComponentCount;
+    out.meshClothNodeCount = rec.rig.meshClothNodeCount;
 }
 
 }  // namespace vicematerials

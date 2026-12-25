@@ -132,7 +132,7 @@
   #placePanel b { display: block; margin-bottom: 2px; }
   #placePanel p { margin: 0 0 10px; color: var(--dim); font-size: 12px; }
   #texPanel, #facePanel, #fpPanel { top: var(--under, 64px); bottom: 24px; width: 344px; padding: 16px; display: flex; flex-direction: column; gap: 10px; z-index: 6; }
-  #physPanel { top: var(--under, 64px); bottom: 24px; width: 372px; padding: 15px 16px; display: flex; flex-direction: column; gap: 9px; z-index: 6; }
+  #physPanel { top: var(--under, 64px); bottom: 24px; width: 388px; padding: 14px 15px; display: flex; flex-direction: column; gap: 8px; z-index: 6; }
   #texPanel .top, #physPanel .top, #facePanel .top, #fpPanel .top { display: flex; align-items: center; gap: 8px; }
   #texPanel .top b, #physPanel .top b, #facePanel .top b, #fpPanel .top b { font: 600 16px/1.3 var(--head); }
   #texPanel .top span, #physPanel .top span, #facePanel .top span, #fpPanel .top span { flex: 1; color: var(--dim); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
@@ -140,14 +140,14 @@
   #texPanel p, #physPanel p, #facePanel p, #fpPanel p { margin: 0; color: var(--dim); font-size: 12px; }
   #texPanel .row, #physPanel .row, #facePanel .row, #fpPanel .row { display: flex; gap: 6px; align-items: center; }
   #texPanel > .row button, #physPanel > .row button, #facePanel > .row button, #fpPanel > .row button { flex: 1; padding: 6px 4px; }
-  #texParts, #physList, #faceList, #fpPartsList { flex: 1 1 90px; min-height: 70px; overflow-y: auto; margin: 0 -8px; padding: 0 4px; }
-  #physList .say, #faceList .empty, #fpPartsList .say { color: var(--dim); font-size: 12px; padding: 8px; }
+  #texParts, #faceList, #fpPartsList { flex: 1 1 90px; min-height: 70px; overflow-y: auto; margin: 0 -8px; padding: 0 4px; }
+  #faceList .empty, #fpPartsList .say { color: var(--dim); font-size: 12px; padding: 8px; }
   .part { display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 8px; background: none; text-align: left; }
   .part.sel { background: var(--hover); } .part.over { background: var(--hover); border-color: var(--pink); }
   .swatch { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 6px; background: #3a2f46 center / cover; object-fit: cover; color: var(--dim); font-size: 11px; }
   .part .text { min-width: 0; flex: 1; } .part b, .part small, .pic small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .part b { font-weight: 600; } .part small, .pic small { color: var(--dim); font-size: 11px; } .part.bare small { color: var(--peach); }
-  #texPick, #physEdit, #faceTestBox, #fpIkBox { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+  #texPick, #faceTestBox, #fpIkBox { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
   #texPick { overflow-y: auto; max-height: 62%; }
   #texMapSlots { display: flex; flex-direction: column; gap: 4px; }
   .mapslot { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 8px; background: rgba(37, 29, 49, .75); border: 1px solid transparent; cursor: pointer; }
@@ -157,12 +157,12 @@
   .minfo { flex: 1; min-width: 0; } .minfo b, .minfo small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .minfo b { font-size: 11px; font-weight: 600; } .minfo small { font-size: 10px; color: var(--dim); }
   .mapslot button { font-size: 11px; padding: 2px 7px; }
-  #texPick .row b, #physEdit .row b { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #texPick .row button, #physEdit .row button { font-size: 12px; padding: 4px 10px; }
-  .matgrid, .physgrid { display: grid; grid-template-columns: 78px 1fr 48px; gap: 4px 6px; align-items: center; font-size: 11px; color: var(--soft); }
+  #texPick .row b { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #texPick .row button { font-size: 12px; padding: 4px 10px; }
+  .matgrid, .physgrid { display: grid; grid-template-columns: 92px 1fr 48px; gap: 4px 6px; align-items: center; font-size: 11px; color: var(--soft); }
   .matgrid input[type=range], .physgrid input[type=range] { width: 100%; padding: 0; background: none; }
   .matgrid span:nth-child(3n), .physgrid span:nth-child(3n) { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
-  #texMatBox select, #physEdit select, #physColEdit select, #physLinkEdit select, #physRegionFilter, #faceFilter, #facePresetTest, #fpLayer { width: 100%; padding: 4px 6px; font-size: 12px; }
+  #texMatBox select, #physPanel select, #faceFilter, #facePresetTest, #fpLayer { width: 100%; padding: 4px 6px; font-size: 12px; }
   .facerow { display: grid; grid-template-columns: 128px 1fr; gap: 6px; align-items: center; padding: 2px 4px; }
   .facerow .facelbl { font-size: 12px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .facerow .facesel { width: 100%; padding: 3px 6px; font-size: 12px; min-width: 0; }
@@ -171,39 +171,52 @@
   .physmode button { padding: 6px 8px; font-size: 12px; font-weight: 600; border-radius: 7px; background: transparent; color: var(--dim); }
   .physmode button.on { background: linear-gradient(135deg, rgba(255, 122, 162, .26), rgba(127, 216, 208, .16)); color: var(--text); border-color: rgba(255, 122, 162, .45); }
   #physSimpleView { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 2px; }
-  #physAdvView { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  #physAdvView { display: flex; flex-direction: column; gap: 7px; flex: 1 1 auto; min-height: 0; overflow: hidden; }
   .physcard { background: rgba(37, 29, 49, .68); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; display: flex; flex-direction: column; gap: 7px; }
   .physcard-head { display: flex; align-items: center; justify-content: space-between; font: 600 11px/1.2 var(--head); letter-spacing: .04em; text-transform: uppercase; color: var(--dim); }
   .physcard-head button { padding: 2px 7px; font-size: 10px; text-transform: none; letter-spacing: 0; }
-  .physpresets { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-  .physpreset { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 7px 8px; text-align: left; border-radius: 8px; background: rgba(27, 21, 37, .72); border: 1px solid var(--line); }
-  .physpreset:last-child:nth-child(odd) { grid-column: 1 / -1; }
-  .physpreset b { font-size: 12px; font-weight: 600; color: var(--text); }
-  .physpreset small { font-size: 10px; color: var(--dim); line-height: 1.25; }
-  .physpreset.on { background: rgba(255, 122, 162, .16); border-color: var(--pink); }
-  .physpreset.on b { color: #ffd4e3; }
-  .physregions { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-  .physreg { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; background: rgba(27, 21, 37, .65); border: 1px solid var(--line); font-size: 11px; color: var(--dim); text-align: left; }
-  .physreg .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #5a4c6a; }
-  .physreg.on { background: rgba(127, 216, 208, .14); border-color: rgba(127, 216, 208, .45); color: var(--text); }
-  .physreg.on .dot { background: var(--aqua); }
-  .physreg .cnt { margin-left: auto; font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
-  .physnotice { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 8px; background: rgba(255, 191, 143, .13); border: 1px solid rgba(255, 191, 143, .35); color: #ffd9bd; font-size: 11px; }
-  .physnotice span { flex: 1; }
-  .physnotice button { flex: none; padding: 3px 8px; font-size: 11px; background: var(--peach); color: var(--ink); font-weight: 600; }
+  .vccomp { display: flex; align-items: center; gap: 6px; padding: 5px 7px; border-radius: 7px; background: rgba(27, 21, 37, .74); border: 1px solid var(--line); font-size: 11px; }
+  .vccomp .vcname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; }
+  .vcbadge { font-size: 10px; padding: 1px 6px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
+  .vcbadge.bone_cloth { background: rgba(127, 216, 208, .18); color: var(--aqua); }
+  .vcbadge.mesh_cloth { background: rgba(74, 222, 128, .18); color: #86efac; }
+  .vcbadge.spring_bone { background: rgba(255, 122, 162, .18); color: var(--pink); }
+  .vccomp button { padding: 2px 6px; font-size: 10px; }
   .phystabs { display: flex; gap: 4px; }
-  .phystabs button { flex: 1; padding: 4px 6px; font-size: 11px; border-radius: 7px; }
+  .phystabs button { flex: 1; padding: 5px 6px; font-size: 11px; border-radius: 7px; font-weight: 600; }
   .phystabs button.on { background: rgba(255, 122, 162, .22); color: var(--pink); }
-  .phystab { display: flex; flex-direction: column; gap: 7px; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-  .physfilter { display: grid; grid-template-columns: 1fr 122px; gap: 5px; }
-  #physSearch { padding: 4px 7px; font-size: 12px; min-width: 0; }
-  .physsec { font: 600 10px/1.2 var(--head); letter-spacing: .05em; text-transform: uppercase; color: var(--dim); margin-top: 3px; }
-  .pdot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-  .pdot.chest { background: var(--pink); } .pdot.head { background: var(--aqua); } .pdot.pelvis { background: var(--peach); }
-  .pdot.torso { background: #c59cff; } .pdot.arm { background: #9ad8ff; } .pdot.leg { background: #b5e48c; }
-  #physColList, #physLinkList { flex: 1 1 80px; min-height: 60px; overflow-y: auto; margin: 0 -8px; padding: 0 4px; }
-  #physColEdit, #physLinkEdit { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: 55%; }
-  #physEdit { overflow-y: auto; max-height: 56%; }
+  .phystab { display: flex; flex-direction: column; gap: 7px; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 2px; }
+  .vcacc { background: rgba(37, 29, 49, .62); border: 1px solid var(--line); border-radius: 9px; padding: 6px 8px; }
+  .vcacc summary { cursor: pointer; font: 600 11px/1.3 var(--head); letter-spacing: .04em; text-transform: uppercase; color: var(--soft); user-select: none; list-style: none; display: flex; align-items: center; gap: 6px; }
+  .vcacc summary::before { content: "▸"; font-size: 10px; color: var(--dim); transition: transform .12s; }
+  .vcacc[open] summary::before { transform: rotate(90deg); color: var(--aqua); }
+  .vcacc-body { display: flex; flex-direction: column; gap: 6px; margin-top: 7px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.06); }
+  .vccurve-row { display: grid; grid-template-columns: 88px 1fr 44px 44px 22px; gap: 4px; align-items: center; font-size: 11px; color: var(--soft); }
+  .vccurve-row input[type=range] { width: 100%; padding: 0; background: none; }
+  .vccurve-row .vcval { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; font-size: 10px; }
+  .mcurve { width: 42px; height: 18px; border-radius: 4px; background: #14111c; border: 1px solid rgba(255,255,255,.12); display: block; }
+  .vccbtn { padding: 1px 4px !important; font-size: 10px !important; font-weight: 700; border-radius: 4px; background: rgba(255,255,255,.06); color: var(--dim); }
+  .vccbtn.on { background: rgba(74, 222, 128, .22); color: #4ade80; border-color: rgba(74, 222, 128, .5); }
+  .vccurve-edit { display: grid; grid-template-columns: 44px 1fr 44px 1fr; gap: 4px 6px; align-items: center; padding: 4px 6px; border-radius: 6px; background: rgba(20, 16, 28, .7); font-size: 10px; color: var(--dim); }
+  .vccurve-edit input[type=range] { width: 100%; padding: 0; }
+  .vcchiplist { display: flex; flex-wrap: wrap; gap: 4px; max-height: 82px; overflow-y: auto; padding: 4px; border-radius: 7px; background: rgba(20, 16, 28, .65); border: 1px solid var(--line); }
+  .vcchip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 999px; background: rgba(127, 216, 208, .14); border: 1px solid rgba(127, 216, 208, .3); font-size: 10px; color: var(--text); }
+  .vcchip.excl { background: rgba(255, 122, 162, .14); border-color: rgba(255, 122, 162, .35); }
+  .vcchip button { padding: 0 3px; font-size: 10px; background: none; color: var(--dim); border: none; }
+  .vcxyz { display: grid; grid-template-columns: 88px 1fr 1fr 1fr; gap: 4px; align-items: center; font-size: 11px; color: var(--soft); }
+  .vcxyz input { width: 100%; padding: 3px 5px; font-size: 11px; min-width: 0; }
+  #physColList { flex: 0 1 130px; min-height: 60px; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
+  #physColEdit { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+  #clothPaintHud { position: absolute; right: 16px; top: var(--under, 64px); width: 248px; padding: 12px 13px; border-radius: 12px; background: rgba(24, 19, 34, .94); border: 1px solid rgba(127, 216, 208, .38); box-shadow: 0 14px 36px rgba(0, 0, 0, .48); display: flex; flex-direction: column; gap: 7px; z-index: 9; }
+  #clothPaintHud .top { display: flex; align-items: center; justify-content: space-between; font: 600 13px/1.2 var(--head); color: var(--text); }
+  #clothPaintHud .top small { font: 500 10px/1 var(--font); color: var(--dim); }
+  #clothPaintHud .paintmodes { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
+  #clothPaintHud .paintmodes button { padding: 5px 4px; font-size: 11px; font-weight: 600; border-radius: 7px; background: rgba(37, 29, 49, .85); color: var(--dim); border: 1px solid var(--line); }
+  #clothPaintHud .paintmodes button.on[data-attr="1"] { background: rgba(40, 232, 88, .22); border-color: #28e858; color: #86efac; }
+  #clothPaintHud .paintmodes button.on[data-attr="2"] { background: rgba(255, 56, 76, .22); border-color: #ff384c; color: #fda4af; }
+  #clothPaintHud .paintmodes button.on[data-attr="0"] { background: rgba(148, 163, 184, .22); border-color: #94a3b8; color: #e2e8f0; }
+  #clothPaintHud .row { display: flex; gap: 5px; }
+  #clothPaintHud .row button { flex: 1; padding: 5px 4px; font-size: 11px; }
   #fpBoneGroups { display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; border-radius: 8px; background: rgba(37, 29, 49, .55); }
   .fppart { padding: 3px 6px; border-radius: 6px; }
   .fppart:hover { background: rgba(255, 236, 226, .04); }
@@ -363,9 +376,14 @@
     </div>
     <div id="texPanel" class="hidden">
       <div class="top"><b>Textures &amp; Materials</b><span id="texCount"></span><button id="texClose" title="Close (Esc)">✕</button></div>
-      <p>Map .png / .jpg images per channel (Base Color, Normal, Roughness, Metallic, Alpha PNG, Emissive, ORM) and tune PBR, Skin SSS &amp; Anime Cel Shading.</p>
+      <p>Map .png / .jpg images per channel (Base Color, Normal, Roughness, Metallic, AO, Alpha PNG, Emissive, Toon Ramp, ORM) and tune PBR Realistic, Skin SSS &amp; Anime Cel Shading.</p>
       <div class="row"><button id="texChoose">Choose images…</button><button id="texBlend" title="Get the colors back from the Blender file this model came from. Needs Blender">From .blend file</button></div>
       <div class="row"><button id="texAutoMat" title="Auto-detect PBR, SSS, Alpha &amp; MToon Cel presets">Auto presets</button><button id="texAnimeMat" title="Apply Anime Cel Shading + Skin SSS + Hair Alpha across the character">Anime Cel</button><button id="texClassicMat" title="Reset every part to VicePeds' original matte cloth">Classic</button></div>
+      <div class="row">
+        <button id="texExportJson" type="button" title="Save all PBR &amp; Cel Shading material overrides as JSON">Save JSON</button>
+        <button id="texImportJson" type="button" title="Load PBR &amp; Cel Shading material JSON onto this model">Load JSON</button>
+        <input id="texJsonInput" type="file" accept=".json" class="hidden">
+      </div>
       <input id="texInput" type="file" multiple class="hidden" accept=".png,.jpg,.jpeg,.tga,.tif,.tiff,.webp,.bmp,.gif">
       <input id="texSlotInput" type="file" class="hidden" accept=".png,.jpg,.jpeg,.tga,.tif,.tiff,.webp,.bmp,.gif">
       <div id="texParts"></div>
@@ -374,6 +392,11 @@
         <div id="texMapSlots"></div>
         <div id="texMatBox">
           <select id="texPreset" title="Material preset"></select>
+          <select id="texShadingModel" title="Shading Mode (PBR Realistic, Anime Cel / Toon, or Hybrid PBR + Cel)" style="margin-top:4px">
+            <option value="pbr">Shading: PBR Realistic</option>
+            <option value="cel">Shading: Anime Cel / Toon</option>
+            <option value="hybrid">Shading: Hybrid PBR + Cel</option>
+          </select>
           <div class="row" style="margin-top:4px;gap:6px">
             <select id="texAlphaMode" title="Alpha mode" style="flex:1">
               <option value="OPAQUE">Alpha: Opaque</option>
@@ -391,16 +414,23 @@
             <span>Roughness</span><input id="texRough" type="range" min="0" max="1" step="0.01" value="0.85"><span id="texRoughVal">0.85</span>
             <span>Metallic</span><input id="texMetal" type="range" min="0" max="1" step="0.01" value="0"><span id="texMetalVal">0.00</span>
             <span>Specular</span><input id="texSpec" type="range" min="0" max="1" step="0.01" value="0.20"><span id="texSpecVal">0.20</span>
+            <span>Normal Str</span><input id="texNormStr" type="range" min="0" max="2" step="0.05" value="1.0"><span id="texNormStrVal">1.00</span>
+            <span>AO Str</span><input id="texAoStr" type="range" min="0" max="1" step="0.02" value="1.0"><span id="texAoStrVal">1.00</span>
+            <span>Clearcoat</span><input id="texClearcoat" type="range" min="0" max="1" step="0.02" value="0"><span id="texClearcoatVal">0.00</span>
             <span>Opacity</span><input id="texOpacity" type="range" min="0.05" max="1" step="0.01" value="1"><span id="texOpacityVal">1.00</span>
             <span>Skin SSS</span><input id="texSss" type="range" min="0" max="1" step="0.02" value="0"><span id="texSssVal">0.00</span>
             <span>Emissive</span><input id="texEmis" type="range" min="0" max="5" step="0.05" value="0"><span id="texEmisVal">0.00</span>
             <span>Cel Bands</span><input id="texCelBands" type="range" min="2" max="6" step="0.5" value="3"><span id="texCelBandsVal">3.0</span>
+            <span>Cel Smooth</span><input id="texCelSmooth" type="range" min="0.01" max="0.45" step="0.01" value="0.08"><span id="texCelSmoothVal">0.08</span>
             <span>Cel Rim</span><input id="texCelRim" type="range" min="0" max="1.5" step="0.05" value="0.45"><span id="texCelRimVal">0.45</span>
             <span>Outline</span><input id="texCelOutline" type="range" min="0" max="1.5" step="0.05" value="0.45"><span id="texCelOutlineVal">0.45</span>
           </div>
-          <div class="row" style="margin-top:4px;font-size:11px;color:var(--dim);align-items:center">
-            <label style="display:flex;align-items:center;gap:4px">Emissive tint <input id="texEmisCol" type="color" value="#ffffff" style="width:24px;height:18px;padding:0;border:none"></label>
-            <label style="display:flex;align-items:center;gap:4px">SSS tint <input id="texSssCol" type="color" value="#ff5c38" style="width:24px;height:18px;padding:0;border:none"></label>
+          <div class="row" style="margin-top:4px;font-size:11px;color:var(--dim);align-items:center;flex-wrap:wrap;gap:6px">
+            <label style="display:flex;align-items:center;gap:3px">Emis <input id="texEmisCol" type="color" value="#ffffff" style="width:22px;height:18px;padding:0;border:none"></label>
+            <label style="display:flex;align-items:center;gap:3px">SSS <input id="texSssCol" type="color" value="#ff5c38" style="width:22px;height:18px;padding:0;border:none"></label>
+            <label style="display:flex;align-items:center;gap:3px">Shadow <input id="texCelShadowCol" type="color" value="#ccc2eb" style="width:22px;height:18px;padding:0;border:none"></label>
+            <label style="display:flex;align-items:center;gap:3px">Rim <input id="texCelRimCol" type="color" value="#fff5eb" style="width:22px;height:18px;padding:0;border:none"></label>
+            <label style="display:flex;align-items:center;gap:3px">Ink <input id="texCelOutlineCol" type="color" value="#0f0d14" style="width:22px;height:18px;padding:0;border:none"></label>
           </div>
         </div>
         <p id="texNone">No images yet. Drop some here, or choose them above.</p>
@@ -409,102 +439,330 @@
       <div class="row"><button id="texUndo" title="Ctrl+Z">Undo</button><button id="texDone" class="primary" title="Esc">Done</button></div>
     </div>
     <div id="physPanel" class="hidden">
-      <div class="top"><b>Physics &amp; Joints</b><span id="physCount"></span><button id="physClose" title="Close (Esc)">✕</button></div>
+      <div class="top"><b>VicePhysics &amp; Cloth</b><span id="physCount"></span><button id="physClose" title="Close (Esc)">✕</button></div>
       <div class="physmode" role="tablist" aria-label="Physics configuration mode">
-        <button id="physModeSimple" type="button" class="on" title="Quick style presets, body region toggles &amp; 4 master macro dials">✦ Simple Mode</button>
-        <button id="physModeAdvanced" type="button" title="Per-bone KawaiiPhysics joint angle limits, body colliders, XPBD cloth links &amp; JSON profiles">⚙ Advanced Mode</button>
+        <button id="physModeSimple" type="button" class="on" title="Active cloth &amp; spring groups with direct core controls">✦ Simple Mode</button>
+        <button id="physModeAdvanced" type="button" title="Full ViceCloth &amp; Spring Bone parameter inspector, 3D Cloth Vertex Paint &amp; tapered colliders">⚙ Advanced Mode</button>
       </div>
       <div id="physSimpleView">
         <div class="row">
-          <button id="physSimpleAuto" type="button" class="primary" title="Auto-detect dynamic bones, generate body colliders &amp; skirt/cloth cohesion links">Auto-Setup All</button>
-          <button id="physSimpleOff" type="button" title="Clear all dynamic physics bones and constraints">Disable All</button>
-        </div>
-        <div id="physSimpleNotice" class="physnotice hidden">
-          <span>Custom Advanced edits active.</span>
-          <button id="physSimpleReapply" type="button">Apply Simple</button>
+          <button id="physSimpleAuto" type="button" class="primary" title="Auto-detect Bone Cloth &amp; Spring Bone chains and generate tapered body colliders">Auto-Detect Chains</button>
+          <button id="physSimpleAddMesh" type="button" title="Add a Mesh Cloth group and paint Move / Fixed / Ignore directly on mesh vertices">+ Mesh Cloth</button>
+          <button id="physSimpleOff" type="button" title="Disable and clear all VicePhysics &amp; Cloth groups">Disable All</button>
         </div>
         <div class="physcard">
-          <div class="physcard-head"><span>Physics Feel Preset</span></div>
-          <div id="physPresetCards" class="physpresets"></div>
+          <div class="physcard-head"><span>Active Simulation Groups</span><span id="physSimpleGroupCount" style="font-weight:500"></span></div>
+          <div id="physSimpleCompList"></div>
         </div>
         <div class="physcard">
-          <div class="physcard-head"><span>Active Body Regions</span></div>
-          <div id="physRegionToggles" class="physregions"></div>
-        </div>
-        <div class="physcard">
-          <div class="physcard-head"><span>Master Motion Dials</span><button id="physSimpleResetDials" type="button">Reset dials</button></div>
+          <div class="physcard-head"><span>Core Physics Controls</span><button id="physSimpleResetDials" type="button">Reset</button></div>
           <div class="physgrid">
-            <span>Bounciness</span><input id="physSimpleBounce" type="range" min="20" max="200" step="5" value="90"><span id="physSimpleBounceVal">90%</span>
-            <span>Softness</span><input id="physSimpleSoft" type="range" min="30" max="200" step="5" value="90"><span id="physSimpleSoftVal">90%</span>
-            <span>Gravity</span><input id="physSimpleGrav" type="range" min="0" max="200" step="5" value="100"><span id="physSimpleGravVal">100%</span>
-            <span>Wind / Air</span><input id="physSimpleWind" type="range" min="0" max="200" step="5" value="75"><span id="physSimpleWindVal">75%</span>
+            <span>Gravity</span><input id="physSimpleGrav" type="range" min="0" max="15" step="0.2" value="5.0"><span id="physSimpleGravVal">5.0</span>
+            <span>Damping</span><input id="physSimpleDamp" type="range" min="0.01" max="0.60" step="0.01" value="0.06"><span id="physSimpleDampVal">0.06</span>
+            <span>Stiffness</span><input id="physSimpleStiff" type="range" min="0" max="1" step="0.02" value="0.18"><span id="physSimpleStiffVal">0.18</span>
+            <span>Inertia</span><input id="physSimpleInertia" type="range" min="0" max="1" step="0.02" value="0.78"><span id="physSimpleInertiaVal">0.78</span>
+            <span>Limit Angle</span><input id="physSimpleAngle" type="range" min="5" max="150" step="1" value="55"><span id="physSimpleAngleVal">55°</span>
+            <span>Wind</span><input id="physSimpleWind" type="range" min="0" max="2" step="0.05" value="0.80"><span id="physSimpleWindVal">0.80</span>
           </div>
         </div>
         <div class="physcard">
           <div class="physcard-head"><span>Anti-Clip &amp; Cloth Protection</span></div>
-          <label class="check"><input id="physSimpleAutoCols" type="checkbox" checked> Anti-Clip Body Shield (Head, Chest, Thighs &amp; Floor)</label>
-          <label class="check"><input id="physSimpleCohesion" type="checkbox" checked> Skirt &amp; Cloth Cohesion (XPBD Ring Links)</label>
-          <label class="check"><input id="physSimpleSafeClip" type="checkbox" checked> Safe Inward Stops (prevent torso/leg clipping)</label>
+          <label class="check"><input id="physSimpleAutoCols" type="checkbox" checked> Body Colliders (Head, Chest, Tapered Thighs &amp; Floor)</label>
+          <label class="check"><input id="physSimpleBackstop" type="checkbox" checked> Body Backstop Anti-Clip Guard</label>
+          <label class="check"><input id="physSimpleCohesion" type="checkbox" checked> Shape &amp; Tether Cohesion</label>
+          <label class="check"><input id="physSimpleSelfCol" type="checkbox"> Self Collision (Prevent Cloth Folding)</label>
         </div>
         <p id="physSimpleSummary"></p>
       </div>
       <div id="physAdvView" class="hidden">
-        <div class="phystabs">
-          <button id="physTabBtnBones" type="button" class="on">Bones</button>
-          <button id="physTabBtnCols" type="button">Colliders</button>
-          <button id="physTabBtnLinks" type="button">XPBD Links</button>
+        <div class="row">
+          <select id="physCompSelect" title="Active ViceCloth / VicePhysics group" style="flex:1"></select>
+          <button id="physCompRemove" type="button" title="Delete selected simulation group" style="flex:none;padding:4px 8px">✕</button>
         </div>
-        <div id="physTabBones" class="phystab">
-          <div class="row">
-            <button id="physAuto" type="button">Auto-detect</button>
-            <button id="physAdd" type="button">+ Add</button>
-            <button id="physClear" type="button">Clear</button>
+        <div class="row">
+          <button id="physAddBoneCloth" type="button" title="Create a root-bone cloth simulation group">+ Bone Cloth</button>
+          <button id="physAddMeshCloth" type="button" title="Create a vertex-painted Mesh Cloth group">+ Mesh Cloth</button>
+          <button id="physAddSpringBone" type="button" title="Create an elastic Spring Bone group">+ Spring Bone</button>
+        </div>
+        <div class="row">
+          <button id="physAuto" type="button" title="Auto-detect Bone Cloth &amp; Spring Bone chains">Auto-Detect</button>
+          <button id="physExportJson" type="button" title="Save VicePhysics &amp; Cloth setup as JSON">Save JSON</button>
+          <button id="physImportJson" type="button" title="Load a saved VicePhysics &amp; Cloth JSON file">Load JSON</button>
+          <input id="physJsonInput" type="file" accept=".json" class="hidden">
+        </div>
+        <div class="phystabs">
+          <button id="physTabBtnParams" type="button" class="on">Parameters</button>
+          <button id="physTabBtnSetup" type="button">Setup / Paint</button>
+          <button id="physTabBtnCols" type="button">Colliders</button>
+        </div>
+        <div id="physTabParams" class="phystab">
+          <p id="physNoCompHint" class="hidden">No simulation group selected. Click Auto-Detect or + Bone Cloth / + Mesh Cloth / + Spring Bone above.</p>
+          <div id="physParamsWrap" style="display:flex;flex-direction:column;gap:6px">
+            <details class="vcacc" open>
+              <summary>Force</summary>
+              <div class="vcacc-body">
+                <div class="physgrid">
+                  <span>Gravity</span><input id="vcGravity" type="range" min="0" max="15" step="0.1" value="5"><span id="vcGravityVal">5.0</span>
+                  <span>Grav Falloff</span><input id="vcGravFalloff" type="range" min="0" max="1" step="0.02" value="0"><span id="vcGravFalloffVal">0.00</span>
+                </div>
+                <div class="vcxyz">
+                  <span>Grav Dir</span>
+                  <input id="vcGravDirX" type="number" step="0.1" value="0" title="Gravity Direction X">
+                  <input id="vcGravDirY" type="number" step="0.1" value="-1" title="Gravity Direction Y">
+                  <input id="vcGravDirZ" type="number" step="0.1" value="0" title="Gravity Direction Z">
+                </div>
+                <div class="vccurve-row">
+                  <span>Damping</span>
+                  <input id="vcDamping" type="range" min="0.005" max="0.80" step="0.005" value="0.06">
+                  <span id="vcDampingVal" class="vcval">0.06</span>
+                  <svg id="vcDampingSvg" class="mcurve" viewBox="0 0 42 18"></svg>
+                  <button id="vcDampingCurve" type="button" class="vccbtn" title="Toggle Root→Tip Depth Curve">C</button>
+                </div>
+                <div id="vcDampingCurveBox" class="vccurve-edit hidden">
+                  <span>Root</span><input id="vcDampingStart" type="range" min="0" max="2" step="0.05" value="1">
+                  <span>Tip</span><input id="vcDampingEnd" type="range" min="0" max="2" step="0.05" value="1">
+                </div>
+              </div>
+            </details>
+            <details class="vcacc">
+              <summary>Airflow &amp; Wind</summary>
+              <div class="vcacc-body">
+                <div class="physgrid">
+                  <span>Influence</span><input id="vcWindInf" type="range" min="0" max="2" step="0.05" value="0.85"><span id="vcWindInfVal">0.85</span>
+                  <span>Frequency</span><input id="vcWindFreq" type="range" min="0.1" max="3" step="0.05" value="1"><span id="vcWindFreqVal">1.00</span>
+                  <span>Turbulence</span><input id="vcWindTurb" type="range" min="0" max="2" step="0.05" value="1"><span id="vcWindTurbVal">1.00</span>
+                  <span>Blend</span><input id="vcWindBlend" type="range" min="0" max="1" step="0.05" value="0.5"><span id="vcWindBlendVal">0.50</span>
+                  <span>Sync</span><input id="vcWindSync" type="range" min="0" max="1" step="0.05" value="0.7"><span id="vcWindSyncVal">0.70</span>
+                  <span>Depth Weight</span><input id="vcWindDepth" type="range" min="0" max="1" step="0.05" value="0.5"><span id="vcWindDepthVal">0.50</span>
+                  <span>Moving Wind</span><input id="vcWindMove" type="range" min="0" max="10" step="0.1" value="0.6"><span id="vcWindMoveVal">0.6</span>
+                </div>
+              </div>
+            </details>
+            <details class="vcacc" open>
+              <summary>Angle Restoration</summary>
+              <div class="vcacc-body">
+                <label class="check"><input id="vcAngRestOn" type="checkbox" checked> Enable Angle Restoration</label>
+                <div class="vccurve-row">
+                  <span>Stiffness</span>
+                  <input id="vcAngRestStiff" type="range" min="0" max="1" step="0.01" value="0.15">
+                  <span id="vcAngRestStiffVal" class="vcval">0.15</span>
+                  <svg id="vcAngRestSvg" class="mcurve" viewBox="0 0 42 18"></svg>
+                  <button id="vcAngRestCurve" type="button" class="vccbtn on" title="Toggle Root→Tip Depth Curve">C</button>
+                </div>
+                <div id="vcAngRestCurveBox" class="vccurve-edit hidden">
+                  <span>Root</span><input id="vcAngRestStart" type="range" min="0" max="2" step="0.05" value="1">
+                  <span>Tip</span><input id="vcAngRestEnd" type="range" min="0" max="2" step="0.05" value="0.2">
+                </div>
+                <div class="physgrid">
+                  <span>Vel Atten</span><input id="vcAngRestVelAtt" type="range" min="0" max="1" step="0.02" value="0.8"><span id="vcAngRestVelAttVal">0.80</span>
+                  <span>Grav Falloff</span><input id="vcAngRestGravFall" type="range" min="0" max="1" step="0.02" value="0"><span id="vcAngRestGravFallVal">0.00</span>
+                </div>
+              </div>
+            </details>
+            <details class="vcacc">
+              <summary>Angle Limit</summary>
+              <div class="vcacc-body">
+                <label class="check"><input id="vcAngLimOn" type="checkbox" checked> Enable Angle Limit</label>
+                <div class="vccurve-row">
+                  <span>Limit Angle</span>
+                  <input id="vcAngLimDeg" type="range" min="2" max="180" step="1" value="60">
+                  <span id="vcAngLimDegVal" class="vcval">60°</span>
+                  <svg id="vcAngLimSvg" class="mcurve" viewBox="0 0 42 18"></svg>
+                  <button id="vcAngLimCurve" type="button" class="vccbtn on" title="Toggle Root→Tip Depth Curve">C</button>
+                </div>
+                <div id="vcAngLimCurveBox" class="vccurve-edit hidden">
+                  <span>Root</span><input id="vcAngLimStart" type="range" min="0" max="2" step="0.05" value="0.6">
+                  <span>Tip</span><input id="vcAngLimEnd" type="range" min="0" max="2" step="0.05" value="1.0">
+                </div>
+                <div class="physgrid">
+                  <span>Stiffness</span><input id="vcAngLimStiff" type="range" min="0" max="1" step="0.02" value="1"><span id="vcAngLimStiffVal">1.00</span>
+                </div>
+              </div>
+            </details>
+            <details class="vcacc" open>
+              <summary>Shape Restoration</summary>
+              <div class="vcacc-body">
+                <div class="vccurve-row">
+                  <span>Dist Stiffness</span>
+                  <input id="vcDistStiff" type="range" min="0" max="1" step="0.02" value="1">
+                  <span id="vcDistStiffVal" class="vcval">1.00</span>
+                  <svg id="vcDistSvg" class="mcurve" viewBox="0 0 42 18"></svg>
+                  <button id="vcDistCurve" type="button" class="vccbtn" title="Toggle Root→Tip Depth Curve">C</button>
+                </div>
+                <div id="vcDistCurveBox" class="vccurve-edit hidden">
+                  <span>Root</span><input id="vcDistStart" type="range" min="0" max="2" step="0.05" value="1">
+                  <span>Tip</span><input id="vcDistEnd" type="range" min="0" max="2" step="0.05" value="0.85">
+                </div>
+                <div class="physgrid">
+                  <span>Tether Comp</span><input id="vcTetherComp" type="range" min="0" max="1" step="0.02" value="0.6"><span id="vcTetherCompVal">0.60</span>
+                  <span>Tri Bending</span><input id="vcTriBend" type="range" min="0" max="1" step="0.02" value="0.6"><span id="vcTriBendVal">0.60</span>
+                </div>
+              </div>
+            </details>
+            <details class="vcacc">
+              <summary>Inertia &amp; Centrifugal</summary>
+              <div class="vcacc-body">
+                <div class="physgrid">
+                  <span>Move Inertia</span><input id="vcMoveInertia" type="range" min="0" max="1" step="0.02" value="0.8"><span id="vcMoveInertiaVal">0.80</span>
+                  <span>Rot Inertia</span><input id="vcRotInertia" type="range" min="0" max="1" step="0.02" value="0.7"><span id="vcRotInertiaVal">0.70</span>
+                  <span>Depth Inertia</span><input id="vcDepthInertia" type="range" min="0" max="1" step="0.02" value="0"><span id="vcDepthInertiaVal">0.00</span>
+                  <span>Centrifugal</span><input id="vcCentrifugal" type="range" min="0" max="1" step="0.02" value="0.35"><span id="vcCentrifugalVal">0.35</span>
+                  <span>Teleport m</span><input id="vcTeleportDist" type="range" min="0.1" max="3" step="0.05" value="0.6"><span id="vcTeleportDistVal">0.60</span>
+                </div>
+                <label class="check"><input id="vcUseMoveLim" type="checkbox" checked> Movement Speed Limit (m/s)</label>
+                <div class="physgrid"><span>Max Move</span><input id="vcMoveLim" type="range" min="0.5" max="25" step="0.5" value="6"><span id="vcMoveLimVal">6.0</span></div>
+                <label class="check"><input id="vcUseRotLim" type="checkbox" checked> Rotation Speed Limit (deg/s)</label>
+                <div class="physgrid"><span>Max Rot</span><input id="vcRotLim" type="range" min="60" max="2400" step="30" value="720"><span id="vcRotLimVal">720°</span></div>
+                <label class="check"><input id="vcUsePartLim" type="checkbox" checked> Particle Speed Limit (m/s)</label>
+                <div class="physgrid"><span>Max Particle</span><input id="vcPartLim" type="range" min="0.5" max="25" step="0.5" value="8"><span id="vcPartLimVal">8.0</span></div>
+              </div>
+            </details>
+            <details class="vcacc">
+              <summary>Motion Bounds &amp; Backstop</summary>
+              <div class="vcacc-body">
+                <label class="check"><input id="vcUseMaxDist" type="checkbox"> Max Distance Sphere</label>
+                <div class="vccurve-row">
+                  <span>Max Dist (m)</span>
+                  <input id="vcMaxDist" type="range" min="0.02" max="1.0" step="0.01" value="0.25">
+                  <span id="vcMaxDistVal" class="vcval">0.25</span>
+                  <svg id="vcMaxDistSvg" class="mcurve" viewBox="0 0 42 18"></svg>
+                  <button id="vcMaxDistCurve" type="button" class="vccbtn on" title="Toggle Root→Tip Depth Curve">C</button>
+                </div>
+                <div id="vcMaxDistCurveBox" class="vccurve-edit hidden">
+                  <span>Root</span><input id="vcMaxDistStart" type="range" min="0" max="2" step="0.05" value="0.5">
+                  <span>Tip</span><input id="vcMaxDistEnd" type="range" min="0" max="2" step="0.05" value="1.0">
+                </div>
+                <label class="check"><input id="vcUseBackstop" type="checkbox"> Body Backstop Guard</label>
+                <div class="physgrid">
+                  <span>BS Radius</span><input id="vcBackstopRad" type="range" min="0.02" max="0.6" step="0.01" value="0.12"><span id="vcBackstopRadVal">0.12</span>
+                </div>
+                <div class="vccurve-row">
+                  <span>BS Offset</span>
+                  <input id="vcBackstopOff" type="range" min="-0.15" max="0.15" step="0.005" value="0.01">
+                  <span id="vcBackstopOffVal" class="vcval">0.01</span>
+                  <svg id="vcBackstopSvg" class="mcurve" viewBox="0 0 42 18"></svg>
+                  <button id="vcBackstopCurve" type="button" class="vccbtn" title="Toggle Root→Tip Depth Curve">C</button>
+                </div>
+                <div id="vcBackstopCurveBox" class="vccurve-edit hidden">
+                  <span>Root</span><input id="vcBackstopStart" type="range" min="0" max="2" step="0.05" value="1">
+                  <span>Tip</span><input id="vcBackstopEnd" type="range" min="0" max="2" step="0.05" value="1">
+                </div>
+                <div class="physgrid">
+                  <span>Stiffness</span><input id="vcMotionStiff" type="range" min="0" max="1" step="0.02" value="1"><span id="vcMotionStiffVal">1.00</span>
+                </div>
+              </div>
+            </details>
+            <details class="vcacc" id="vcSpringAcc">
+              <summary>Spring Bone Dynamics</summary>
+              <div class="vcacc-body">
+                <label class="check"><input id="vcSpringOn" type="checkbox"> Enable Elastic Spring Dynamics</label>
+                <div class="physgrid">
+                  <span>Elasticity</span><input id="vcSpringElast" type="range" min="0" max="1" step="0.01" value="0.18"><span id="vcSpringElastVal">0.18</span>
+                  <span>Stiffness</span><input id="vcSpringStiff" type="range" min="0" max="1" step="0.01" value="0.22"><span id="vcSpringStiffVal">0.22</span>
+                  <span>Inert</span><input id="vcSpringInert" type="range" min="0" max="1" step="0.01" value="0.15"><span id="vcSpringInertVal">0.15</span>
+                  <span>Spring Power</span><input id="vcSpringPower" type="range" min="0.001" max="0.2" step="0.002" value="0.025"><span id="vcSpringPowerVal">0.025</span>
+                  <span>Limit Dist</span><input id="vcSpringLimDist" type="range" min="0" max="0.4" step="0.005" value="0.08"><span id="vcSpringLimDistVal">0.08</span>
+                  <span>Normal Ratio</span><input id="vcSpringNormRat" type="range" min="0" max="1" step="0.02" value="0.6"><span id="vcSpringNormRatVal">0.60</span>
+                  <span>Spring Noise</span><input id="vcSpringNoise" type="range" min="0" max="1" step="0.02" value="0"><span id="vcSpringNoiseVal">0.00</span>
+                  <span>End Length</span><input id="vcSpringEndLen" type="range" min="0.01" max="0.4" step="0.01" value="0.08"><span id="vcSpringEndLenVal">0.08</span>
+                </div>
+                <select id="vcSpringFreeze" title="Freeze axis in bone-local frame"></select>
+              </div>
+            </details>
+            <details class="vcacc">
+              <summary>Collider Collision</summary>
+              <div class="vcacc-body">
+                <select id="vcColMode" title="Particle collision mode"></select>
+                <div class="vccurve-row">
+                  <span>Radius (m)</span>
+                  <input id="vcColRad" type="range" min="0.004" max="0.15" step="0.002" value="0.025">
+                  <span id="vcColRadVal" class="vcval">0.025</span>
+                  <svg id="vcColRadSvg" class="mcurve" viewBox="0 0 42 18"></svg>
+                  <button id="vcColRadCurve" type="button" class="vccbtn" title="Toggle Root→Tip Depth Curve">C</button>
+                </div>
+                <div id="vcColRadCurveBox" class="vccurve-edit hidden">
+                  <span>Root</span><input id="vcColRadStart" type="range" min="0" max="2" step="0.05" value="1">
+                  <span>Tip</span><input id="vcColRadEnd" type="range" min="0" max="2" step="0.05" value="1">
+                </div>
+                <div class="physgrid">
+                  <span>Friction</span><input id="vcColFriction" type="range" min="0" max="1" step="0.01" value="0.05"><span id="vcColFrictionVal">0.05</span>
+                </div>
+              </div>
+            </details>
+            <details class="vcacc">
+              <summary>Self Collision</summary>
+              <div class="vcacc-body">
+                <select id="vcSelfColMode" title="Self collision mode"></select>
+                <div class="vccurve-row">
+                  <span>Thickness</span>
+                  <input id="vcSelfThick" type="range" min="0.002" max="0.08" step="0.002" value="0.012">
+                  <span id="vcSelfThickVal" class="vcval">0.012</span>
+                  <svg id="vcSelfThickSvg" class="mcurve" viewBox="0 0 42 18"></svg>
+                  <button id="vcSelfThickCurve" type="button" class="vccbtn" title="Toggle Root→Tip Depth Curve">C</button>
+                </div>
+                <div id="vcSelfThickCurveBox" class="vccurve-edit hidden">
+                  <span>Root</span><input id="vcSelfThickStart" type="range" min="0" max="2" step="0.05" value="1">
+                  <span>Tip</span><input id="vcSelfThickEnd" type="range" min="0" max="2" step="0.05" value="1">
+                </div>
+                <div class="physgrid">
+                  <span>Cloth Mass</span><input id="vcSelfMass" type="range" min="0" max="1" step="0.02" value="0.5"><span id="vcSelfMassVal">0.50</span>
+                </div>
+              </div>
+            </details>
           </div>
-          <div class="row">
-            <button id="physExportJson" type="button" title="Save physics &amp; KawaiiPhysics joints as a reusable JSON profile">Export JSON</button>
-            <button id="physImportJson" type="button" title="Load a saved physics JSON profile onto this character">Import JSON</button>
-            <input id="physJsonInput" type="file" accept=".json" class="hidden">
-          </div>
-          <div class="physfilter">
-            <input id="physSearch" type="search" placeholder="Filter bone name…" spellcheck="false">
-            <select id="physRegionFilter" title="Filter mapped bones by body region">
-              <option value="all">All regions</option>
-              <option value="chest">Chest / Bust</option>
-              <option value="head">Head / Hair</option>
-              <option value="pelvis">Pelvis / Skirt</option>
-              <option value="torso">Torso / Cape</option>
-              <option value="arm">Arms</option>
-              <option value="leg">Legs / Coat</option>
-            </select>
-          </div>
-          <div id="physList"></div>
-          <div id="physEdit" class="hidden">
-            <div class="row"><b id="physEditName"></b><button id="physRemove" type="button">Remove</button></div>
-            <select id="physSourcePick" title="Source model bone"></select>
-            <select id="physGameBone" title="Target GTA VI physics bone"></select>
-            <select id="physPreset" title="Physics preset"></select>
-            <select id="physJointType" title="Joint angle constraint (KawaiiPhysics)"></select>
-            <div class="physsec">Spring Dynamics</div>
-            <div class="physgrid">
-              <span>Stiffness</span><input id="physStiff" type="range" min="2" max="60" step="1" value="12"><span id="physStiffVal">12</span>
-              <span>Damping</span><input id="physDamp" type="range" min="0.05" max="0.95" step="0.01" value="0.35"><span id="physDampVal">0.35</span>
-              <span>Inertia</span><input id="physInertia" type="range" min="0.2" max="2.5" step="0.05" value="1.0"><span id="physInertiaVal">1.00×</span>
-              <span>Gravity</span><input id="physGrav" type="range" min="0" max="2.5" step="0.05" value="0.50"><span id="physGravVal">0.50</span>
-              <span>Wind drag</span><input id="physWindAmt" type="range" min="0" max="2.0" step="0.05" value="0.25"><span id="physWindAmtVal">0.25</span>
-              <span>Stretch</span><input id="physStretch" type="range" min="0" max="0.12" step="0.005" value="0"><span id="physStretchVal">0.0 cm</span>
-            </div>
-            <div class="physsec">Joint Limits &amp; Collision</div>
-            <div class="physgrid">
-              <span>Max angle</span><input id="physAngle" type="range" min="5" max="85" step="1" value="35"><span id="physAngleVal">35°</span>
-              <span>Inward stop</span><input id="physPitchMin" type="range" min="-85" max="0" step="1" value="-25"><span id="physPitchMinVal">-25°</span>
-              <span>Yaw limit</span><input id="physYawMax" type="range" min="2" max="85" step="1" value="25"><span id="physYawMaxVal">±25°</span>
-              <span>Radius</span><input id="physRadius" type="range" min="0.5" max="12" step="0.5" value="2.5"><span id="physRadiusVal">2.5 cm</span>
-              <span>World damp</span><input id="physWorldDamp" type="range" min="0" max="1" step="0.02" value="0.80"><span id="physWorldDampVal">0.80</span>
-            </div>
+        </div>
+        <div id="physTabSetup" class="phystab hidden">
+          <div class="physcard">
+            <div class="physcard-head"><span>Group Identity &amp; Blending</span></div>
             <div class="row">
-              <button id="physMirror" type="button" title="Copy fine-tuning settings to the opposite Left/Right bone">Mirror L↔R</button>
-              <button id="physApplyGroup" type="button" title="Apply these settings to every mapped bone in the same region">Apply region</button>
+              <input id="vcName" type="text" placeholder="Group name…" style="flex:1;padding:4px 7px;font-size:12px">
+              <label class="check" style="margin:0"><input id="vcEnabled" type="checkbox" checked> Active</label>
             </div>
+            <select id="vcSimType" title="Simulation type"></select>
+            <select id="vcNormalAxis" title="Reference normal axis"></select>
+            <div class="physgrid">
+              <span>Anim Pose</span><input id="vcAnimPoseRatio" type="range" min="0" max="1" step="0.02" value="0"><span id="vcAnimPoseRatioVal">0.00</span>
+              <span>Blend Weight</span><input id="vcBlendWeight" type="range" min="0" max="1" step="0.02" value="1"><span id="vcBlendWeightVal">1.00</span>
+            </div>
+          </div>
+          <div id="vcBoneSetupBox" class="physcard">
+            <div class="physcard-head"><span>Root Bones (Auto-Allocated Slots)</span></div>
+            <select id="vcConnMode" title="Bone chain cross-link connection mode"></select>
+            <div class="physgrid">
+              <span>Rot Interp</span><input id="vcRotInterp" type="range" min="0" max="1" step="0.02" value="0.5"><span id="vcRotInterpVal">0.50</span>
+              <span>Root Rot</span><input id="vcRootRot" type="range" min="0" max="1" step="0.02" value="0.5"><span id="vcRootRotVal">0.50</span>
+            </div>
+            <div id="vcRootBoneList" class="vcchiplist"></div>
+            <div class="row">
+              <select id="vcAddRootPick" title="Pick a source model root bone" style="flex:1"></select>
+              <button id="vcAddRootBtn" type="button" style="flex:none;padding:4px 8px">+ Root</button>
+            </div>
+            <div class="physcard-head" style="margin-top:4px"><span>Excluded Descendant Bones</span></div>
+            <div id="vcExclBoneList" class="vcchiplist"></div>
+            <div class="row">
+              <select id="vcAddExclPick" title="Exclude a child bone from simulation" style="flex:1"></select>
+              <button id="vcAddExclBtn" type="button" style="flex:none;padding:4px 8px">+ Exclude</button>
+            </div>
+          </div>
+          <div id="vcMeshSetupBox" class="physcard hidden">
+            <div class="physcard-head"><span>Mesh Cloth &amp; Proxy Reduction</span></div>
+            <select id="vcMeshPick" title="Source mesh part to simulate as cloth"></select>
+            <div class="physgrid">
+              <span>Simple Dist</span><input id="vcRedSimple" type="range" min="0.01" max="0.18" step="0.005" value="0.04"><span id="vcRedSimpleVal">4.0 cm</span>
+              <span>Shape Dist</span><input id="vcRedShape" type="range" min="0.02" max="0.24" step="0.005" value="0.06"><span id="vcRedShapeVal">6.0 cm</span>
+              <span>Max Nodes</span><input id="vcRedMaxNodes" type="range" min="6" max="48" step="2" value="24"><span id="vcRedMaxNodesVal">24</span>
+            </div>
+            <select id="vcPaintMode" title="Vertex weight painting source">
+              <option value="manual">Paint Mode: Manual 3D Brush</option>
+              <option value="texture">Paint Mode: Paint Map Image (PNG)</option>
+            </select>
+            <div class="row">
+              <button id="vcAutoPaintBtn" type="button" title="Automatically mark top seam Fixed (red) and hanging skirt/cloth Move (green)">Auto Paint Seam</button>
+              <button id="vcPaintMapBtn" type="button" title="Import RGB PNG (Red=Fixed, Green=Move, Black=Ignore)">Load Paint PNG</button>
+              <input id="vcPaintMapInput" type="file" accept=".png,.jpg,.jpeg,.webp" class="hidden">
+            </div>
+            <button id="vcStartPaintBtn" type="button" class="primary" title="Open interactive 3D Cloth Vertex Paint brush in the viewport">Paint Move / Fixed / Ignore</button>
+            <p id="vcMeshStats"></p>
           </div>
         </div>
         <div id="physTabCols" class="phystab hidden">
@@ -513,10 +771,14 @@
           <div id="physColEdit" class="hidden">
             <div class="row"><b id="physColName"></b><button id="physColRemove" type="button">Remove</button></div>
             <select id="physColType" title="Collider shape"></select>
-            <select id="physColBone" title="Driving GTA VI skeleton bone"></select>
-            <label class="check" id="physColOuterRow"><input id="physColOuter" type="checkbox"> Outer limit (keep bone inside sphere)</label>
+            <select id="physColBone" title="Driving skeleton bone"></select>
+            <select id="physColBound" title="Collision side (Outside pushes cloth out; Inside keeps cloth within volume)">
+              <option value="outside">Bound: Outside (Push Cloth Out)</option>
+              <option value="inside">Bound: Inside (Contain Cloth)</option>
+            </select>
             <div class="physgrid">
-              <span>Radius</span><input id="physColRadius" type="range" min="1" max="35" step="0.5" value="10"><span id="physColRadiusVal">10.0 cm</span>
+              <span>Radius Start</span><input id="physColRadius" type="range" min="1" max="35" step="0.5" value="10"><span id="physColRadiusVal">10.0 cm</span>
+              <span>Radius End</span><input id="physColRadiusEnd" type="range" min="1" max="35" step="0.5" value="10"><span id="physColRadiusEndVal">10.0 cm</span>
               <span>Length</span><input id="physColLen" type="range" min="0" max="60" step="1" value="18"><span id="physColLenVal">18 cm</span>
               <span>Offset X</span><input id="physColOffX" type="range" min="-35" max="35" step="0.5" value="0"><span id="physColOffXVal">0.0 cm</span>
               <span>Offset Y</span><input id="physColOffY" type="range" min="-120" max="40" step="0.5" value="0"><span id="physColOffYVal">0.0 cm</span>
@@ -524,29 +786,36 @@
             </div>
           </div>
         </div>
-        <div id="physTabLinks" class="phystab hidden">
-          <div class="row"><button id="physAutoLinks" type="button">Auto Skirt/Cloth Ring</button><button id="physAddLink" type="button">+ Link</button><button id="physClearLinks" type="button">Clear</button></div>
-          <div id="physLinkList"></div>
-          <div id="physLinkEdit" class="hidden">
-            <div class="row"><b id="physLinkName"></b><button id="physLinkRemove" type="button">Remove</button></div>
-            <select id="physLinkA" title="First physics bone"></select>
-            <select id="physLinkB" title="Second physics bone"></select>
-            <select id="physLinkComp" title="XPBD stiffness compliance (KawaiiPhysics)"></select>
-            <div class="physgrid">
-              <span>Rest dist</span><input id="physLinkDist" type="range" min="2" max="60" step="0.5" value="12"><span id="physLinkDistVal">12.0 cm</span>
-            </div>
-          </div>
-        </div>
       </div>
       <div class="row" style="font-size:11px;justify-content:space-between">
         <label class="check"><input id="physShowCols" type="checkbox" checked> Show Colliders</label>
-        <label class="check"><input id="physShowLinks" type="checkbox" checked> Show Joint Links</label>
+        <label class="check"><input id="physShowLinks" type="checkbox" checked> Show Cloth Links</label>
       </div>
       <div class="row">
-        <button id="physShake" type="button" title="Apply an impulse to preview spring physics live">Shake</button>
-        <button id="physWind" type="button" title="Toggle continuous airflow breeze preview">Wind</button>
-        <button id="physResetPose" type="button" title="Reset dynamic physics bones back to rest pose">Reset</button>
+        <button id="physShake" type="button" title="Apply an impulse to preview cloth &amp; spring physics live">Shake</button>
+        <button id="physWind" type="button" title="Toggle continuous airflow wind preview">Wind</button>
+        <button id="physResetPose" type="button" title="Reset cloth &amp; spring simulation back to rest pose">Reset</button>
         <button id="physDone" type="button" class="primary" title="Esc">Done</button>
+      </div>
+    </div>
+    <div id="clothPaintHud" class="hidden">
+      <div class="top"><span>Cloth Vertex Paint</span><small id="paintHudStats"></small></div>
+      <div class="physgrid">
+        <span>Point Size</span><input id="paintPointSize" type="range" min="0.008" max="0.06" step="0.002" value="0.022"><span id="paintPointSizeVal">0.022</span>
+        <span>Brush Size</span><input id="paintBrushSize" type="range" min="0.015" max="0.25" step="0.005" value="0.065"><span id="paintBrushSizeVal">0.065</span>
+      </div>
+      <label class="check"><input id="paintShowShape" type="checkbox" checked> Show Proxy Shape</label>
+      <label class="check"><input id="paintBackface" type="checkbox" checked> Back-face Culling</label>
+      <label class="check"><input id="paintZTest" type="checkbox"> Depth Test (Z Test)</label>
+      <div class="paintmodes">
+        <button id="paintModeMove" type="button" class="on" data-attr="1">Move</button>
+        <button id="paintModeFixed" type="button" data-attr="2">Fixed</button>
+        <button id="paintModeIgnore" type="button" data-attr="0">Ignore</button>
+      </div>
+      <div class="row">
+        <button id="paintAutoSeam" type="button">Auto Seam</button>
+        <button id="paintUndo" type="button">Undo</button>
+        <button id="paintExit" type="button" class="primary">Exit</button>
       </div>
     </div>
     <div id="facePanel" class="hidden">

@@ -15,11 +15,12 @@ import { isPicture } from "./materials.js";
 import { MATERIAL_PRESETS, resolveMaterialPreset } from "./materialpresets.js";
 import {
   autoPhysics,
+  autoDetectViceClothGroups,
+  allocateGamePhysicsSlots,
+  makeViceClothGroup,
+  makeBodyCollider,
   autoBodyColliders,
   autoBoneConstraints,
-  defaultSimplePhysicsConfig,
-  sanitizeSimplePhysicsConfig,
-  applySimplePhysicsConfig,
   PhysicsPreview,
 } from "./physics.js";
 import { physicsPanel } from "./physicspanel.js";
@@ -47,14 +48,13 @@ const state = {
   map: new Map(),
   placed: new Map(), // joints put in place by hand: slot -> share of the height (placing.js), or null for a guess
   physicsMode: preferredPhysicsMode(), // "simple" | "advanced"
-  physicsSimple: defaultSimplePhysicsConfig("natural"),
-  physicsBase: [], // clean detected base bone pool for non-destructive Simple Mode toggles & drift-free scaling
-  physicsAdvancedEdited: false,
-  physics: [], // active dynamic jiggle bone mappings
-  physicsColliders: [], // KawaiiPhysics body collision limits (sphere/capsule/box/planar)
-  physicsConstraints: [], // KawaiiPhysics XPBD bone-to-bone distance constraints
+  physicsComponents: [], // v3 ViceCloth / VicePhysics groups (Bone Cloth, Mesh Cloth, Spring Bone)
+  physicsPaintMaps: new Map(), // meshName -> Uint8Array (0=Ignore, 1=Move, 2=Fixed)
+  physics: [], // auto-allocated flattened bone entries from active groups
+  physicsColliders: [], // VicePhysics tapered body colliders (sphere/capsule/box/planar)
+  physicsConstraints: [], // XPBD cloth & bone-to-bone distance links
   physicsPreview: null,
-  materials: new Map(), // material key -> PBR preset override
+  materials: new Map(), // material key -> PBR / Cel override
   faceMap: null, // blendshape & facial bone map
   facialPreview: new FacialPreview(),
   firstPerson: defaultFirstPersonConfig(null),
@@ -70,7 +70,7 @@ const state = {
   selected: null,
 };
 window.__cs = state; // for debugging from the dev tools
-state.lib = { THREE, fit, autoMap, autoPhysics, autoBodyColliders, autoBoneConstraints, applySimplePhysicsConfig, autoFaceMap, defaultFirstPersonConfig, TARGETS, bakeMesh, loadFiles, describeSource, EXPORTERS, open: (...a) => openFiles(...a) };
+state.lib = { THREE, fit, autoMap, autoPhysics, autoDetectViceClothGroups, allocateGamePhysicsSlots, autoBodyColliders, autoBoneConstraints, autoFaceMap, defaultFirstPersonConfig, TARGETS, bakeMesh, loadFiles, describeSource, EXPORTERS, open: (...a) => openFiles(...a) };
 
 const viewer = new Viewer($("canvas"));
 viewer.setFloor(state.target.feetY);
@@ -135,19 +135,8 @@ $("target").onchange = () => {
   viewer.setGameSkeleton(state.target);
   if (state.src) {
     list($("checks"), checkSource(state.src, state.target));
-    if (state.src.bones.length) {
-      const detected = autoPhysics(state.src, state.map, state.target);
-      state.physicsBase = detected;
-      if (state.physicsMode === "simple" && !state.physicsAdvancedEdited) {
-        const applied = applySimplePhysicsConfig(detected, state.physicsSimple, state.src, state.target);
-        state.physics = applied.entries;
-        state.physicsColliders = applied.colliders;
-        state.physicsConstraints = applied.boneConstraints;
-      } else {
-        state.physics = detected;
-        state.physicsColliders = detected.length ? autoBodyColliders(state.target) : [];
-        state.physicsConstraints = detected.length ? autoBoneConstraints(detected, state.src) : [];
-      }
+    if (state.src.bones.length && state.physicsComponents.length && state.physicsColliders.length) {
+      state.physicsColliders = autoBodyColliders(state.target);
     }
     physicsUI.refresh();
   }
@@ -197,7 +186,7 @@ function setMotion(on) {
 viewer.onTick((dt) => {
   if (state.motion) state.motion.update(dt);
   if (state.mixer) state.mixer.update(dt);
-  if (state.physicsPreview) state.physicsPreview.update(dt, !!(state.motion || state.mixer));
+  if (state.physicsPreview && !physicsUI.painting) state.physicsPreview.update(dt, !!(state.motion || state.mixer));
   state.facialPreview.step(dt);
   anims.tick();
 });
@@ -385,8 +374,9 @@ function showFix() {
   $("fixTextures").disabled = !src || !src.meshes.length || fixing;
   $("fixTextures").classList.toggle("wanted", lost && !fixing);
   $("fixTextures").textContent = fixing ? "Fixing textures…" : src?.fixed ? "Textures & Materials ✓" : "Textures & Materials";
-  $("physBtn").disabled = !src || !src.bones.length;
-  $("physBtn").textContent = state.physics.length ? `Physics bones (${state.physics.length})` : "Physics bones";
+  $("physBtn").disabled = !src || !src.meshes.length;
+  const grpCount = state.physicsComponents.filter((c) => c.enabled !== false).length;
+  $("physBtn").textContent = grpCount ? `Physics & Cloth (${grpCount})` : "Physics & Cloth";
   const faceCount = (state.faceMap?.arkit?.size || state.faceMap?.morphs?.size || 0) + (state.faceMap?.bones?.size || 0);
   $("faceBtn").disabled = !src || !src.meshes.length;
   $("faceBtn").textContent = faceCount ? `Face & Blendshapes (${faceCount})` : "Face & Blendshapes";
@@ -578,7 +568,7 @@ const textures = texturePanel({
 });
 state.textures = textures;
 
-// Dynamic jiggle physics bones & KawaiiPhysics joints/constraints panel (physicspanel.js).
+// VicePhysics & Cloth panel (Bone Cloth, Mesh Cloth + 3D Cloth Vertex Paint, Spring Bone & Tapered Colliders).
 const physicsUI = physicsPanel({
   viewer,
   status,
@@ -592,58 +582,43 @@ const physicsUI = physicsPanel({
     try { localStorage.setItem("cs-phys-mode", state.physicsMode); } catch {}
     saveExtras();
   },
-  simpleConfig: () => state.physicsSimple,
-  setSimpleConfig(cfg) {
-    state.physicsSimple = sanitizeSimplePhysicsConfig(cfg);
-    saveExtras();
-  },
-  baseEntries: () => state.physicsBase,
-  setBaseEntries(next) {
-    state.physicsBase = Array.isArray(next) ? next : [];
-  },
-  advancedEdited: () => state.physicsAdvancedEdited,
-  setAdvancedEdited(on) {
-    state.physicsAdvancedEdited = !!on;
-  },
-  entries: () => state.physics,
-  setEntries(next) {
-    state.physics = next;
-    state.physicsAdvancedEdited = true;
+  components: () => state.physicsComponents,
+  setComponents(next) {
+    state.physicsComponents = Array.isArray(next) ? next : [];
     saveExtras();
     showFix();
     refit(true);
   },
+  paintMaps: () => state.physicsPaintMaps,
+  setPaintMap(meshName, attrs) {
+    if (!meshName || !(attrs instanceof Uint8Array)) return;
+    state.physicsPaintMaps.set(meshName, new Uint8Array(attrs));
+    saveExtras();
+    refit(false);
+  },
+  entries: () => state.physics,
   colliders: () => state.physicsColliders,
   setColliders(next) {
-    state.physicsColliders = next;
-    state.physicsAdvancedEdited = true;
+    state.physicsColliders = Array.isArray(next) ? next : [];
     saveExtras();
     refit(true);
   },
   constraints: () => state.physicsConstraints,
-  setConstraints(next) {
-    state.physicsConstraints = next;
-    state.physicsAdvancedEdited = true;
-    saveExtras();
-    refit(true);
-  },
-  applyAll({ mode, simple, entries, colliders, constraints, advancedEdited }) {
+  applyAll({ mode, components, colliders, constraints }) {
     if (mode === "simple" || mode === "advanced") {
       state.physicsMode = mode;
       try { localStorage.setItem("cs-phys-mode", state.physicsMode); } catch {}
     }
-    if (simple) state.physicsSimple = sanitizeSimplePhysicsConfig(simple);
-    if (Array.isArray(entries)) state.physics = entries;
+    if (Array.isArray(components)) state.physicsComponents = components;
     if (Array.isArray(colliders)) state.physicsColliders = colliders;
     if (Array.isArray(constraints)) state.physicsConstraints = constraints;
-    if (typeof advancedEdited === "boolean") state.physicsAdvancedEdited = advancedEdited;
     saveExtras();
     showFix();
     refit(true);
   },
   shake() {
     if (state.physicsPreview) state.physicsPreview.shake(22);
-    else status("Fit the model with at least one physics bone first.", true);
+    else status("Enable at least one ViceCloth or Spring Bone group first.", true);
   },
   setWind(on) {
     state.physicsPreview?.setWind?.(on);
@@ -789,31 +764,22 @@ function setSource(src, sameLook) {
   if (saved) state.map = saved;
   state.placed = loadPlaced(src);
   if (!sameLook) state.materials = loadSavedMaterials(src);
-  const savedPhys = src.bones.length ? loadSavedPhysics(src) : null;
+  const savedPhys = loadSavedPhysics(src);
   if (savedPhys) {
     state.physicsMode = savedPhys.mode || preferredPhysicsMode();
-    state.physicsSimple = savedPhys.simple || defaultSimplePhysicsConfig("natural");
-    state.physicsBase = savedPhys.base?.length ? savedPhys.base : savedPhys.bones;
-    state.physicsAdvancedEdited = !!savedPhys.advancedEdited;
-    state.physics = savedPhys.bones;
+    state.physicsComponents = savedPhys.components;
+    state.physicsPaintMaps = savedPhys.paintMaps;
     state.physicsColliders = savedPhys.colliders;
     state.physicsConstraints = savedPhys.boneConstraints;
+    state.physics = [];
   } else {
     state.physicsMode = preferredPhysicsMode();
-    state.physicsSimple = defaultSimplePhysicsConfig("natural");
-    state.physicsAdvancedEdited = false;
-    const detected = src.bones.length ? autoPhysics(src, state.map, state.target) : [];
-    state.physicsBase = detected;
-    if (state.physicsMode === "simple" && detected.length) {
-      const applied = applySimplePhysicsConfig(detected, state.physicsSimple, src, state.target);
-      state.physics = applied.entries;
-      state.physicsColliders = applied.colliders;
-      state.physicsConstraints = applied.boneConstraints;
-    } else {
-      state.physics = detected;
-      state.physicsColliders = detected.length ? autoBodyColliders(state.target) : [];
-      state.physicsConstraints = detected.length ? autoBoneConstraints(detected, src) : [];
-    }
+    const detected = src.bones.length ? autoDetectViceClothGroups(src, state.map, state.target) : [];
+    state.physicsComponents = detected;
+    state.physicsPaintMaps = new Map();
+    state.physicsColliders = detected.length ? autoBodyColliders(state.target) : [];
+    state.physicsConstraints = [];
+    state.physics = [];
   }
   state.faceMap = loadSavedFace(src) ?? autoFaceMap(src);
   state.firstPerson = loadSavedFirstPerson(src) ?? defaultFirstPersonConfig(src);
@@ -822,6 +788,34 @@ function setSource(src, sameLook) {
   state.fresh = true;
   renderSlots();
   refit(true);
+}
+
+// Compact RLE codec for Uint8Array Cloth Vertex Paint maps (0/1/2) in localStorage.
+function encodePaintMap(u8) {
+  if (!(u8 instanceof Uint8Array) || !u8.length) return [];
+  const runs = [];
+  let cur = u8[0], count = 1;
+  for (let i = 1; i < u8.length; i++) {
+    if (u8[i] === cur) count++;
+    else { runs.push(cur, count); cur = u8[i]; count = 1; }
+  }
+  runs.push(cur, count);
+  return runs;
+}
+function decodePaintMap(runs) {
+  if (!Array.isArray(runs) || runs.length < 2) return null;
+  let total = 0;
+  for (let i = 1; i < runs.length; i += 2) total += Math.max(0, Number(runs[i]) || 0);
+  if (total <= 0 || total > 2_000_000) return null;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (let i = 0; i + 1 < runs.length; i += 2) {
+    const val = Number(runs[i]) & 3;
+    const cnt = Math.max(0, Number(runs[i + 1]) || 0);
+    out.fill(val, off, Math.min(total, off + cnt));
+    off += cnt;
+  }
+  return out;
 }
 
 // ---------- bone mapping ----------
@@ -836,13 +830,15 @@ function saveExtras() {
   if (!state.src) return;
   const suf = extraSuffix(state.src);
   try {
+    const paintEntries = [];
+    for (const [mName, u8] of state.physicsPaintMaps.entries()) {
+      paintEntries.push([mName, encodePaintMap(u8)]);
+    }
     localStorage.setItem(`cs-phys:${suf}`, JSON.stringify({
-      version: 2,
+      version: 3,
       mode: state.physicsMode,
-      simple: state.physicsSimple,
-      advancedEdited: state.physicsAdvancedEdited,
-      base: state.physicsBase,
-      bones: state.physics,
+      components: state.physicsComponents,
+      paintMaps: paintEntries,
       colliders: state.physicsColliders,
       boneConstraints: state.physicsConstraints,
     }));
@@ -871,24 +867,35 @@ function loadSavedPhysics(src) {
   try {
     const raw = localStorage.getItem(`cs-phys:${extraSuffix(src)}`);
     if (!raw) return null;
-    const byName = new Map(src.info.map((b, i) => [b.name, i]));
     const parsed = JSON.parse(raw);
-    const resolveList = (list) => (Array.isArray(list) ? list : [])
-      .map((e) => {
-        const idx = byName.has(e.sourceName) ? byName.get(e.sourceName) : e.sourceIndex;
-        return Number.isInteger(idx) && idx >= 0 && idx < src.bones.length && e.gameBone ? { ...e, sourceIndex: idx } : null;
-      })
-      .filter(Boolean);
-    const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.bones) ? parsed.bones : null);
-    if (!arr) return null;
-    const bones = resolveList(arr);
-    const base = Array.isArray(parsed?.base) ? resolveList(parsed.base) : bones;
-    const colliders = Array.isArray(parsed?.colliders) ? parsed.colliders : (bones.length ? autoBodyColliders(state.target) : []);
-    const boneConstraints = Array.isArray(parsed?.boneConstraints) ? parsed.boneConstraints : [];
     const mode = parsed?.mode === "simple" || parsed?.mode === "advanced" ? parsed.mode : preferredPhysicsMode();
-    const simple = sanitizeSimplePhysicsConfig(parsed?.simple);
-    const advancedEdited = !!parsed?.advancedEdited;
-    return { mode, simple, advancedEdited, base, bones, colliders, boneConstraints };
+    const paintMaps = new Map();
+    if (Array.isArray(parsed?.paintMaps)) {
+      for (const [mName, runs] of parsed.paintMaps) {
+        const u8 = decodePaintMap(runs);
+        if (mName && u8) paintMaps.set(mName, u8);
+      }
+    }
+    const colliders = Array.isArray(parsed?.colliders)
+      ? parsed.colliders.map((c) => makeBodyCollider(c))
+      : [];
+    const boneConstraints = Array.isArray(parsed?.boneConstraints) ? parsed.boneConstraints : [];
+
+    if (Array.isArray(parsed?.components)) {
+      const components = parsed.components.filter(Boolean).map((c) => makeViceClothGroup(c));
+      return { mode, components, paintMaps, colliders, boneConstraints };
+    }
+    // Upgrade legacy v1/v2 saved physics to v3 groups automatically.
+    const rawBones = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.bones) ? parsed.bones : null);
+    if (!rawBones) return null;
+    const validNames = new Set((src?.info || []).map((b) => b.name));
+    const roots = rawBones.filter((e) => e && !e.chainParent && e.sourceName && validNames.has(e.sourceName));
+    const clothRoots = [...new Set(roots.filter((e) => e.preset !== "soft_tissue" && e.preset !== "accessory").map((e) => e.sourceName))];
+    const springRoots = [...new Set(roots.filter((e) => e.preset === "soft_tissue" || e.preset === "accessory").map((e) => e.sourceName))];
+    const components = [];
+    if (clothRoots.length) components.push(makeViceClothGroup({ id: "vc_saved_cloth", name: "Cloth Chains", simType: "bone_cloth", rootBones: clothRoots }));
+    if (springRoots.length) components.push(makeViceClothGroup({ id: "vc_saved_spring", name: "Spring Bones", simType: "spring_bone", rootBones: springRoots }));
+    return { mode, components, paintMaps, colliders, boneConstraints };
   } catch {
     return null;
   }
@@ -1211,6 +1218,7 @@ function doFit() {
   state.focusNext = null;
   setMotion(false);
   stopClip();
+  state.physicsPreview?.dispose?.();
   state.physicsPreview = null;
   state.facialPreview.attach(null, null);
   if (state.fitted) {
@@ -1238,9 +1246,9 @@ function doFit() {
       heightMode: $("heightMode").value,
       height: Number($("heightValue").value),
       placed: state.placed,
-      physics: state.physics,
+      physicsComponents: state.physicsComponents,
+      physicsPaintMaps: state.physicsPaintMaps,
       physicsMode: state.physicsMode,
-      physicsSimple: state.physicsSimple,
       physicsColliders: state.physicsColliders,
       physicsConstraints: state.physicsConstraints,
       materials: state.materials,
@@ -1249,10 +1257,16 @@ function doFit() {
       ik: state.ik,
     });
     state.fitted = fitted;
-    state.physicsPreview = state.physics.length
+    const alloc = fitted.physicsAlloc;
+    state.physics = alloc?.entries || [];
+    const boundComps = alloc?.components || [];
+    const meshProxies = alloc?.meshClothProxies || [];
+    state.physicsPreview = (state.physics.length || meshProxies.length)
       ? new PhysicsPreview(fitted, state.physics, {
           colliders: state.physicsColliders,
           boneConstraints: state.physicsConstraints,
+          components: boundComps,
+          meshClothProxies: meshProxies,
         })
       : null;
     state.facialPreview.attach(fitted.root, state.faceMap);

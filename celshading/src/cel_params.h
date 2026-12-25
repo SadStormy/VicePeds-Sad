@@ -42,6 +42,11 @@ struct MaterialProfile {
     bool hasEmissive = false;
     float emissiveScale = 0.0f;
     float emissiveColor[3] = {1.0f, 1.0f, 1.0f};
+    // PBR + Hybrid Shading
+    int shadingModel = 0;  // 0=pbr, 1=cel, 2=hybrid
+    float pbrSpecular = 0.20f;
+    float aoStrength = 1.0f;
+    float clearcoat = 0.0f;
     // Cel Shading (Toon / Anime)
     bool hasCel = false;
     float celBands = 3.0f;
@@ -49,6 +54,8 @@ struct MaterialProfile {
     float celRimStrength = 0.45f;
     float outlineStrength = 0.45f;
     float celShadowTint[3] = {0.80f, 0.76f, 0.92f};
+    float celRimColor[3] = {1.0f, 0.96f, 0.92f};
+    float celOutlineColor[3] = {0.06f, 0.05f, 0.08f};
     // Optional disk texture assets loaded by MaterialLoader
     std::string maskPath;
     std::string emissivePath;
@@ -59,11 +66,13 @@ struct MaterialProfile {
 // Exact 16-byte aligned layout matching cel_core.hlsl cbuffer ViceCelConstants.
 struct alignas(16) PedRegionGPU {
     float rect[4];           // uMin, vMin, uMax, vMax
-    float celParams[4];      // celEnabled, celBands, celSmoothness, celRimStrength
+    float celParams[4];      // celMode (0=PBR,1=Cel,2=Hybrid), celBands, celSmoothness, celRimStrength
     float shadowOutline[4];  // shadowTint.rgb, outlineStrength
     float sssParams[4];      // sssTint.rgb, sssStrength
     float emissiveParams[4]; // emissiveTint.rgb, emissiveBoost
     float extraParams[4];    // depthMeters, sssRadius, alphaMode, alphaEdgeSmooth
+    float rimAndSpec[4];     // rimColor.rgb, pbrSpecular
+    float outlineAndCoat[4]; // outlineColor.rgb, clearcoat
 };
 
 struct alignas(16) ConstantsGPU {
@@ -78,7 +87,7 @@ struct alignas(16) ConstantsGPU {
     PedRegionGPU regions[VICECEL_MAX_PED_REGIONS];
 };
 
-static_assert(sizeof(PedRegionGPU) == 96, "PedRegionGPU must stay 16-byte aligned (6 float4)");
+static_assert(sizeof(PedRegionGPU) == 128, "PedRegionGPU must stay 16-byte aligned (8 float4)");
 static_assert(sizeof(ConstantsGPU) % 16 == 0, "ConstantsGPU must stay 16-byte aligned for D3D12 CBV");
 
 ViceCelConfig defaultConfig(ViceCelPreset preset = VICECEL_PRESET_CUSTOM_PEDS);

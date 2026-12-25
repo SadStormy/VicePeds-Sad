@@ -258,4 +258,54 @@ mod tests {
         assert_eq!(body_name("valkyrie", true).len(), 16);
         assert_eq!(body_name("valkyrie", false).len(), 21);
     }
+
+    #[test]
+    fn v3_vicecloth_and_hybrid_pbr_cel_character_parses() {
+        let img = make_img1();
+        let raw = build_char_blob(
+            FORMAT_WOMAN,
+            json!({
+                "id": "celestia",
+                "name": "Celestia",
+                "body": "female",
+                "height": 1.68,
+                "mean": [210, 195, 220],
+                "physics": {
+                    "version": 3,
+                    "mode": "advanced",
+                    "components": [
+                        {
+                            "id": "vc_skirt",
+                            "name": "Skirt Mesh Cloth",
+                            "simType": "mesh_cloth",
+                            "proxyNodes": [
+                                {"index": 0, "bone": "MH_L_Hip", "driverBone": "SKEL_Pelvis", "isFixed": false, "depth": 0.5}
+                            ],
+                            "distanceEdges": [[0, 1, 0.08]],
+                            "tetherRoots": [[0, 1, 0.12]]
+                        }
+                    ],
+                    "bones": [{"bone": "MH_L_Hip", "stiffness": 14.0, "damping": 0.25}],
+                    "colliders": [{"type": "capsule", "bone": "SKEL_L_Thigh", "radius": 0.098, "radiusEnd": 0.072, "bound": "outside"}]
+                },
+                "materials": {
+                    "shadingModel": "hybrid",
+                    "pbrSpecular": 0.65,
+                    "aoStrength": 0.9,
+                    "clearcoat": 0.4,
+                    "hasCel": true,
+                    "celRimColor": [0.95, 0.88, 1.0],
+                    "celOutlineColor": [0.08, 0.04, 0.12]
+                }
+            }),
+            &[("colour", img.clone()), ("normal", img.clone()), ("shine", img)],
+        );
+        let (fmt, meta, _start) = parse_header(&raw).unwrap();
+        assert_eq!(fmt, FORMAT_WOMAN);
+        assert_eq!(meta["physics"]["version"], 3);
+        assert_eq!(meta["physics"]["components"][0]["simType"], "mesh_cloth");
+        assert_eq!(meta["physics"]["colliders"][0]["radiusEnd"], 0.072);
+        assert_eq!(meta["materials"]["shadingModel"], "hybrid");
+        assert_eq!(meta["materials"]["clearcoat"], 0.4);
+    }
 }

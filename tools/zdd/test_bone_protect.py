@@ -79,9 +79,43 @@ def main():
             "SKEL_L_Finger11", "SKEL_R_Toe0",
         }
         missing = want_subset - got
-        assert not missing, f"missing protected bones: {missing}"
+        assert not missing, f"missing protected bones (v1): {missing}"
 
-    print(f"ok   bone protection: {len(protected)} physics/facial + IK bones preserved under 210-bone cap ({len(remaining)} kept)")
+        # 4. Verify v2 object & v3 ViceCloth components + Mesh Cloth proxyNodes protection under 210-bone cap!
+        doc_v3 = {
+            "asset": {"version": "2.0"},
+            "nodes": [{
+                "name": "root",
+                "extras": {
+                    "characterswap": {
+                        "physics": {
+                            "version": 3,
+                            "mode": "advanced",
+                            "bones": [{"bone": "SEC_R_Full_Breast"}],
+                            "components": [
+                                {"id": "c_hair", "simType": "bone_cloth", "bones": [{"bone": "Ponytail_Root"}, {"bone": "MH_Choker_Spr_01"}]},
+                                {"id": "c_skirt", "simType": "mesh_cloth", "proxyNodes": [
+                                    {"index": 0, "bone": "", "driverBone": "SKEL_Pelvis", "isFixed": True},
+                                    {"index": 1, "bone": "BM_Stomach_low", "driverBone": "SKEL_Pelvis", "isFixed": False},
+                                    {"index": 2, "bone": "BM_Stomach_L_low", "driverBone": "SKEL_L_Thigh", "isFixed": False},
+                                ]},
+                            ],
+                        },
+                    }
+                },
+            }],
+        }
+        raw_v3 = json.dumps(doc_v3).encode("utf-8")
+        raw_v3 += b" " * ((-len(raw_v3)) % 4)
+        glb_v3 = b"glTF" + struct.pack("<II", 2, 12 + 8 + len(raw_v3)) + struct.pack("<I4s", len(raw_v3), b"JSON") + raw_v3
+        path_v3 = os.path.join(tmp, "test_v3.glb")
+        open(path_v3, "wb").write(glb_v3)
+        got_v3 = build.read_protected_bones(path_v3)
+        want_v3 = {"SEC_R_Full_Breast", "Ponytail_Root", "MH_Choker_Spr_01", "BM_Stomach_low", "BM_Stomach_L_low", "SKEL_Pelvis", "SKEL_L_Thigh"}
+        missing_v3 = want_v3 - got_v3
+        assert not missing_v3, f"missing protected v3 ViceCloth bones: {missing_v3}"
+
+    print(f"ok   bone protection: v1/v2/v3 ViceCloth + Mesh Cloth proxy + facial + IK bones preserved under 210-bone cap ({len(remaining)} kept)")
     print("all good")
 
 

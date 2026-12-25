@@ -12,9 +12,11 @@
 #include "../include/vicematerials_api.h"
 #include "materials_registry.h"
 
+#include <cstddef>
+
 namespace {
 
-constexpr const char* kModVersion = "1.0.0";
+constexpr const char* kModVersion = "1.1.0";
 
 wchar_t g_defaultModsDirBuf[MAX_PATH]{};
 
@@ -60,13 +62,27 @@ int apiFindCharacterByKey(uint64_t modelKey, ViceCharacterMeta* outMeta) {
 }
 
 int apiFindMaterialProfile(uint64_t modelKey, ViceMaterialProfileC* outProfile) {
-    if (!outProfile || outProfile->size < sizeof(ViceMaterialProfileC)) return 0;
-    return registry().findMaterialProfile(modelKey, *outProfile) ? 1 : 0;
+    constexpr size_t kMinV1Size = offsetof(ViceMaterialProfileC, shadingModel);
+    if (!outProfile || outProfile->size < kMinV1Size) return 0;
+    ViceMaterialProfileC tmp{};
+    if (!registry().findMaterialProfile(modelKey, tmp)) return 0;
+    const uint32_t copyBytes = static_cast<uint32_t>(
+        outProfile->size < sizeof(ViceMaterialProfileC) ? outProfile->size : sizeof(ViceMaterialProfileC));
+    std::memcpy(outProfile, &tmp, copyBytes);
+    outProfile->size = copyBytes;
+    return 1;
 }
 
 int apiGetCharacterRigInfo(uint64_t modelKey, ViceCharacterRigC* outRig) {
-    if (!outRig || outRig->size < sizeof(ViceCharacterRigC)) return 0;
-    return registry().getCharacterRigInfo(modelKey, *outRig) ? 1 : 0;
+    constexpr size_t kMinV1Size = offsetof(ViceCharacterRigC, physicsSchemaVersion);
+    if (!outRig || outRig->size < kMinV1Size) return 0;
+    ViceCharacterRigC tmp{};
+    if (!registry().getCharacterRigInfo(modelKey, tmp)) return 0;
+    const uint32_t copyBytes = static_cast<uint32_t>(
+        outRig->size < sizeof(ViceCharacterRigC) ? outRig->size : sizeof(ViceCharacterRigC));
+    std::memcpy(outRig, &tmp, copyBytes);
+    outRig->size = copyBytes;
+    return 1;
 }
 
 uint32_t apiGetCharacterConfigJson(uint64_t modelKey, int section, char* outUtf8, uint32_t cap) {

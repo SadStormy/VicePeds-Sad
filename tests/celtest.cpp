@@ -3,6 +3,7 @@
 // DXGI HDR10 PQ / scRGB color-space classification, partial-visibility ped projection, wholeBodyOpacity
 // isolation, HLSL CB packing, and ViceCel Core API v1/v2 verification).
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -233,12 +234,58 @@ int main() {
     check(vicecel::verifyCoreApi(&goodApiV1, &reason), "verifyCoreApi accepts backwards-compatible ViceCel Core API v1");
 
     const ViceCelApi goodApiV2 = {
-        VICECEL_API_VERSION, "2.0.0", &stubReady, &stubInt, &stubGetInt, &stubInt, &stubGetInt,
+        VICECEL_API_VERSION, "2.1.0", &stubReady, &stubInt, &stubGetInt, &stubInt, &stubGetInt,
         &stubSetCfg, &stubGetCfg, &stubVoid, &stubSubmit, &stubVoid, &stubStatus,
         &stubReloadMats, &stubGetMatCount, &stubDiagnostics,
     };
     check(vicecel::verifyCoreApi(&goodApiV2, &reason) && goodApiV2.reloadMaterials() == 3 && goodApiV2.getMaterialCount() == 3,
           "verifyCoreApi accepts full ViceCel Core API v2 with MaterialLoader & Diagnostics hooks");
+
+    // 9. ViceCel v2.1 Hybrid PBR+Cel, Clearcoat, Specular, Custom Rim/Outline colors & v2.0 region compatibility.
+    {
+        const std::string hybridJson = R"JSON({
+          "1122334455667788": {
+            "shadingModel": "hybrid",
+            "pbrSpecular": 0.78,
+            "aoStrength": 0.85,
+            "clearcoat": 0.65,
+            "hasCel": true,
+            "celBands": 4.0,
+            "celSmoothness": 0.12,
+            "celRim": 0.70,
+            "celOutline": 0.50,
+            "celRimColor": [0.90, 0.80, 1.00],
+            "celOutlineColor": [0.10, 0.04, 0.14]
+          }
+        })JSON";
+        const auto hp = vicecel::parseMaterialsJson(hybridJson);
+        check(hp.size() == 1 && hp[0].shadingModel == 2 && std::fabs(hp[0].clearcoat - 0.65f) < 1e-3f &&
+                  std::fabs(hp[0].pbrSpecular - 0.78f) < 1e-3f && std::fabs(hp[0].celRimColor[2] - 1.0f) < 1e-3f &&
+                  std::fabs(hp[0].celOutlineColor[2] - 0.14f) < 1e-3f,
+              "parseMaterialsJson parses Hybrid PBR+Cel, clearcoat, pbrSpecular, celRimColor, and celOutlineColor");
+
+        ViceCelPedRegion hReg{};
+        check(vicecel::buildPedRegion(hp[0], 0.50f, 0.25f, 0.50f, 0.80f, 3.5f, hReg) &&
+                  hReg.shadingModel == 2 && std::fabs(hReg.clearcoat - 0.65f) < 1e-3f,
+              "buildPedRegion populates v2.1 shadingModel, clearcoat, pbrSpecular, rimColor, and outlineColor");
+
+        // Legacy v2.0 caller region (smaller size -> falls back to global rim/outline colors safely).
+        ViceCelPedRegion legacyReg = hReg;
+        legacyReg.size = static_cast<uint32_t>(offsetof(ViceCelPedRegion, rimColor));
+        legacyReg.clearcoat = 0.99f;
+        const vicecel::ConstantsGPU hGpu = vicecel::packConstantsEx(
+            custom, {hReg, legacyReg}, 1920, 1080, vicecel::ColorSpaceMode::Srgb, true);
+        check(std::fabs(hGpu.regions[0].celParams[0] - 2.0f) < 1e-4f &&
+                  std::fabs(hGpu.regions[0].rimAndSpec[3] - 0.78f) < 1e-3f &&
+                  std::fabs(hGpu.regions[0].outlineAndCoat[3] - 0.65f) < 1e-3f &&
+                  std::fabs(hGpu.regions[0].rimAndSpec[0] - 0.90f) < 1e-3f &&
+                  std::fabs(hGpu.regions[0].outlineAndCoat[2] - 0.14f) < 1e-3f,
+              "packConstantsEx packs Hybrid celMode=2.0, custom rim/outline colors, pbrSpecular, and clearcoat");
+        check(std::fabs(hGpu.regions[1].celParams[0] - 1.0f) < 1e-4f &&
+                  std::fabs(hGpu.regions[1].outlineAndCoat[3]) < 1e-4f &&
+                  std::fabs(hGpu.regions[1].rimAndSpec[0] - custom.celRimColor[0]) < 1e-3f,
+              "packConstantsEx keeps legacy v2.0 ViceCelPedRegion structs 100% backwards-compatible");
+    }
 
     std::printf("celtest: %d passed, %d failed\n", g_ok, g_bad);
     return g_bad ? 1 : 0;

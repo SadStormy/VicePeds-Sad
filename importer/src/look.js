@@ -80,7 +80,11 @@ export function gameMaterial(m, meshName, presetOverride) {
   const isMask = p.alphaMode === "MASK";
   const isBlend = p.alphaMode === "BLEND";
   const hasSss = (p.subsurface || 0) > 0.01;
-  const hasCel = !!p.celEnabled;
+  const hasCel = !!p.celEnabled || p.shadingModel === "cel" || p.shadingModel === "hybrid";
+  const isHybrid = p.shadingModel === "hybrid";
+  const clearcoat = Math.max(0, Math.min(1, Number(p.clearcoat) || 0));
+  const normalStr = Number.isFinite(p.normalStrength) ? Math.max(0, Math.min(2, p.normalStrength)) : 1.0;
+  const aoStr = Number.isFinite(p.aoStrength) ? Math.max(0, Math.min(1, p.aoStrength)) : 1.0;
   const emisCol = p.emissive > 0
     ? new THREE.Color(p.emissiveColor[0], p.emissiveColor[1], p.emissiveColor[2])
     : new THREE.Color(0, 0, 0);
@@ -92,6 +96,8 @@ export function gameMaterial(m, meshName, presetOverride) {
     normalMap: bumpy ? m.normalMap : null,
     roughnessMap: m.roughnessMap || null,
     metalnessMap: m.metalnessMap || null,
+    aoMap: m.aoMap || null,
+    aoMapIntensity: aoStr,
     alphaMap: isMask || isBlend ? (m.alphaMap || null) : null,
     emissiveMap: p.emissive > 0 ? (m.emissiveMap || m.map || null) : null,
     emissive: emisCol,
@@ -104,7 +110,14 @@ export function gameMaterial(m, meshName, presetOverride) {
     alphaTest: isMask ? p.alphaCutoff : 0,
     depthWrite: !isBlend,
   });
-  if (bumpy) s.normalScale.set(Math.sign(m.normalScale?.x) || 1, (Math.sign(m.normalScale?.y) || 1) * (way > 0 ? -1 : 1));
+  if (bumpy) {
+    s.normalScale.set(
+      (Math.sign(m.normalScale?.x) || 1) * normalStr,
+      (Math.sign(m.normalScale?.y) || 1) * (way > 0 ? -1 : 1) * normalStr,
+    );
+  } else {
+    s.normalScale.set(normalStr, normalStr);
+  }
   s.visible = m.visible !== false && (!SKIP.test(meshName || "") || isMask);
   s.userData = { ...(s.userData || {}), vpMaterial: p };
 
@@ -114,6 +127,8 @@ export function gameMaterial(m, meshName, presetOverride) {
   const rest = new THREE.Vector3(...mean);
   const sssTint = new THREE.Vector3(...(p.sssTint || [1.0, 0.36, 0.22]));
   const celShadow = new THREE.Vector3(...(p.celShadowTint || [0.80, 0.76, 0.92]));
+  const celRimCol = new THREE.Vector3(...(p.celRimColor || [1.0, 0.96, 0.92]));
+  const celOutCol = new THREE.Vector3(...(p.celOutlineColor || [0.06, 0.05, 0.08]));
 
   s.onBeforeCompile = (shader) => {
     let header = "";
@@ -135,13 +150,20 @@ export function gameMaterial(m, meshName, presetOverride) {
       shader.uniforms.uSssTint = { value: sssTint };
       header += "uniform float uSssStrength;\nuniform vec3 uSssTint;\n";
     }
+    if (clearcoat > 0.01) {
+      shader.uniforms.uClearcoat = { value: clearcoat };
+      header += "uniform float uClearcoat;\n";
+    }
     if (hasCel) {
       shader.uniforms.uCelBands = { value: p.celBands };
       shader.uniforms.uCelSmooth = { value: p.celSmoothness };
       shader.uniforms.uCelShadow = { value: celShadow };
       shader.uniforms.uCelRim = { value: p.celRim };
+      shader.uniforms.uCelRimColor = { value: celRimCol };
       shader.uniforms.uCelOutline = { value: p.celOutline };
-      header += "uniform float uCelBands;\nuniform float uCelSmooth;\nuniform vec3 uCelShadow;\nuniform float uCelRim;\nuniform float uCelOutline;\n";
+      shader.uniforms.uCelOutlineColor = { value: celOutCol };
+      shader.uniforms.uHybridMix = { value: isHybrid ? 0.38 : 0.12 };
+      header += "uniform float uCelBands;\nuniform float uCelSmooth;\nuniform vec3 uCelShadow;\nuniform float uCelRim;\nuniform vec3 uCelRimColor;\nuniform float uCelOutline;\nuniform vec3 uCelOutlineColor;\nuniform float uHybridMix;\n";
     }
     if (header) shader.fragmentShader = header + shader.fragmentShader;
 
@@ -150,8 +172,16 @@ export function gameMaterial(m, meshName, presetOverride) {
       THREE.ShaderChunk.normal_fragment_maps.replace("mapN.xy *= normalScale;",
         "mapN.z = sqrt(max(0.0, 1.0 - dot(mapN.xy, mapN.xy)));\n\tmapN.xy *= normalScale;"));
 
-    if (hasSss || hasCel) {
+    if (hasSss || hasCel || clearcoat > 0.01) {
       let post = "#include <opaque_fragment>\n";
+      if (clearcoat > 0.01) {
+        post += `
+        {
+          float vpCoatNdotV = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+          float vpCoatFresnel = pow(1.0 - vpCoatNdotV, 4.0) * 0.65 + 0.06;
+          gl_FragColor.rgb += vec3(1.0, 0.99, 0.97) * vpCoatFresnel * uClearcoat * 0.55;
+        }`;
+      }
       if (hasSss) {
         // Pre-integrated wrap-diffuse warm skin subsurface scatter across terminator & grazing rim.
         post += `
@@ -164,7 +194,7 @@ export function gameMaterial(m, meshName, presetOverride) {
         }`;
       }
       if (hasCel) {
-        // Stepped anime/toon cel shading + shadow chroma shift + Fresnel rim + edge ink outline.
+        // Stepped anime/toon cel shading + shadow chroma shift + custom Fresnel rim + custom ink outline.
         post += `
         {
           float vpY = max(dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
@@ -175,21 +205,21 @@ export function gameMaterial(m, meshName, presetOverride) {
           float vpFrac = fract(vpSc);
           float vpSoft = clamp(uCelSmooth, 0.01, 0.45);
           float vpStepped = (vpIdx + smoothstep(0.5 - vpSoft, 0.5 + vpSoft, vpFrac)) / max(uCelBands, 2.0);
-          float vpToonY = mix(vpStepped, vpYc, 0.12) + max(vpY - 1.0, 0.0);
+          float vpToonY = mix(vpStepped, vpYc, uHybridMix) + max(vpY - 1.0, 0.0);
           float vpShadW = 1.0 - smoothstep(0.18, 0.62, vpToonY);
           vec3 vpCol = mix(vpChroma, vpChroma * uCelShadow, vpShadW * 0.65) * vpToonY;
           float vpNdotV = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
           float vpRim = smoothstep(0.55, 0.88, 1.0 - vpNdotV) * uCelRim * 0.45;
-          vpCol += vec3(1.0, 0.96, 0.92) * vpRim;
+          vpCol += uCelRimColor * vpRim;
           float vpInk = smoothstep(0.76, 0.93, 1.0 - vpNdotV) * clamp(uCelOutline, 0.0, 1.0);
-          vpCol = mix(vpCol, vec3(0.05, 0.04, 0.07), vpInk * 0.80);
+          vpCol = mix(vpCol, uCelOutlineColor, vpInk * 0.82);
           gl_FragColor.rgb = max(vpCol, 0.0);
         }`;
       }
       shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", post);
     }
   };
-  s.customProgramCacheKey = () => `game-look ${flattenAlpha} ${p.preset} sss:${hasSss} cel:${hasCel} invR:${invertRough}`;
+  s.customProgramCacheKey = () => `game-look ${flattenAlpha} ${p.preset} ${p.shadingModel} sss:${hasSss} cel:${hasCel} coat:${clearcoat > 0.01} invR:${invertRough}`;
   return s;
 }
 

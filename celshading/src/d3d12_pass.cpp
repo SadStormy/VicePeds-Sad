@@ -68,6 +68,8 @@ struct PedRegionGPU {
     float4 sssParams;
     float4 emissiveParams;
     float4 extraParams;
+    float4 rimAndSpec;
+    float4 outlineAndCoat;
 };
 
 cbuffer ViceCelConstants : register(b0) {
@@ -214,12 +216,16 @@ float4 PSMain(VSOut inp) : SV_TARGET {
     float outlineStrength = gCelParams.w;
     float outlineThresh = gCelShadowTint.w;
     float3 shadowTint = gCelShadowTint.xyz;
+    float3 rimColor = gCelRimColor.xyz;
+    float3 outlineColor = gOutlineColor.xyz;
     float sssStrength = globalOn ? gCelRimColor.w : 0.0;
     float sssRadius = gOutlineColor.w;
     float3 sssTint = gSssTint.xyz;
     float emissiveBoost = globalOn ? gSssTint.w : 0.0;
     float3 emissiveTint = float3(1.0, 1.0, 1.0);
     float alphaEdge = globalOn ? gExtra.y : 0.0;
+    float pbrSpec = 0.0;
+    float clearcoat = 0.0;
 
     int bestIdx = -1;
     float bestWeight = 0.0;
@@ -243,12 +249,15 @@ float4 PSMain(VSOut inp) : SV_TARGET {
         float m = bestWeight;
         float distFade = saturate(1.18 - reg.extraParams.x * 0.025);
         if (reg.celParams.x > 0.5) {
-            celWeight = max(celWeight, m);
+            float hybridBlend = (reg.celParams.x > 1.5) ? 0.62 : 1.0;
+            celWeight = max(celWeight, m * hybridBlend);
             bands = lerp(bands, reg.celParams.y, m);
             smoothness = lerp(smoothness, reg.celParams.z, m);
             rimStrength = lerp(rimStrength, reg.celParams.w, m);
             shadowTint = lerp(shadowTint, reg.shadowOutline.xyz, m);
             outlineStrength = lerp(outlineStrength, reg.shadowOutline.w * distFade, m);
+            rimColor = lerp(rimColor, reg.rimAndSpec.xyz, m);
+            outlineColor = lerp(outlineColor, reg.outlineAndCoat.xyz, m);
         }
         if (reg.sssParams.w > 0.01) {
             sssStrength = max(sssStrength, reg.sssParams.w * m);
@@ -262,9 +271,12 @@ float4 PSMain(VSOut inp) : SV_TARGET {
         if (reg.extraParams.z >= 0.5) {
             alphaEdge = max(alphaEdge, reg.extraParams.w * m);
         }
+        pbrSpec = max(pbrSpec, reg.rimAndSpec.w * m);
+        clearcoat = max(clearcoat, reg.outlineAndCoat.w * m);
     }
 
-    if (celWeight < 0.005 && sssStrength < 0.005 && emissiveBoost < 0.005 && alphaEdge < 0.005) return raw;
+    if (celWeight < 0.005 && sssStrength < 0.005 && emissiveBoost < 0.005 && alphaEdge < 0.005 &&
+        clearcoat < 0.02 && pbrSpec < 0.45) return raw;
 
     float3 center = toLinear(raw.rgb, colorSpace);
     float3 sTL = toLinear(gSceneTex.Sample(gLinearClamp, inp.uv + texel * float2(-1, -1)).rgb, colorSpace);
@@ -293,6 +305,15 @@ float4 PSMain(VSOut inp) : SV_TARGET {
         float3 avg4 = 0.25 * (sTC + sBC + sML + sMR);
         float blend = saturate((edgeMag - 0.14) * 1.4) * alphaEdge * 0.35;
         result = lerp(result, avg4, blend);
+    }
+
+    if (clearcoat > 0.02 || pbrSpec > 0.45) {
+        float specPeak = smoothstep(0.42, 0.92, lMC) * max(0.0, pbrSpec - 0.35);
+        result += result * specPeak * 0.24;
+        if (clearcoat > 0.02) {
+            float coatSheen = smoothstep(0.04, 0.24, edgeMag) * (0.35 + 0.65 * smoothstep(0.25, 0.85, brightNeighbor)) * clearcoat;
+            result += float3(1.0, 0.99, 0.98) * coatSheen * 0.28;
+        }
     }
 
     if (sssStrength > 0.01) {
@@ -324,8 +345,8 @@ float4 PSMain(VSOut inp) : SV_TARGET {
     if (celWeight > 0.005) {
         float3 celled = applyCelShading(
             result, max(2.0, bands), smoothness, shadowTint,
-            rimStrength, gCelRimColor.xyz, edgeMag,
-            outlineStrength, outlineThresh, gOutlineColor.xyz, brightNeighbor, gExtra.z);
+            rimStrength, rimColor, edgeMag,
+            outlineStrength, outlineThresh, outlineColor, brightNeighbor, gExtra.z);
         result = lerp(result, celled, celWeight);
     }
 

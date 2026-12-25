@@ -249,6 +249,29 @@ def main():
         assert {"matmask", "emissive", "atlasmeta"}.issubset(set(about_out["parts"].keys()))
         print("ok   make.about() reads all 6 config sections and embedded material parts from .character")
 
+        # 4b. Verify v3 ViceCloth & Hybrid PBR+Cel summary round-trip in install.summarize_materials().
+        hybrid_meta = {
+            "materials": {
+                "Armor_Hybrid": {
+                    "preset": "cel_toon",
+                    "shadingModel": "hybrid",
+                    "specular": 0.76,
+                    "aoStrength": 0.85,
+                    "clearcoat": 0.55,
+                    "celEnabled": True,
+                    "celBands": 3.0,
+                    "celRim": 0.65,
+                    "celOutline": 0.45,
+                    "celRimColor": [0.90, 0.85, 1.0],
+                    "celOutlineColor": [0.10, 0.05, 0.14],
+                },
+            },
+        }
+        hs = install.summarize_materials(hybrid_meta)
+        assert hs["shadingModel"] == "hybrid" and hs["clearcoat"] == 0.55 and hs["pbrSpecular"] == 0.76
+        assert hs["aoStrength"] == 0.85 and hs["celRimColor"] == [0.9, 0.85, 1.0] and hs["celOutlineColor"] == [0.1, 0.05, 0.14]
+        print("ok   install.summarize_materials emits shadingModel, pbrSpecular, aoStrength, clearcoat, and custom Cel colors")
+
     # 5. Source invariants for make.py, install.py, and manifests.
     with open(os.path.join(REPO, "tools", "characters", "make.py"), encoding="utf-8") as f:
         make_src = f.read()

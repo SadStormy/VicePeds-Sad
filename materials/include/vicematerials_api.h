@@ -85,6 +85,13 @@ typedef struct ViceMaterialProfileC {
     char emissivePath[260];
     char rampPath[260];
     char sourceTag[64];
+    // ---- v1.1.0 additions (appended for C-ABI backwards compatibility) ----
+    int32_t shadingModel;     // 0 = PBR, 1 = Cel/Toon, 2 = Hybrid PBR+Cel
+    float pbrSpecular;        // 0..1 peak PBR specular
+    float aoStrength;         // 0..1 ambient occlusion strength
+    float clearcoat;          // 0..1 clearcoat sheen intensity
+    float celRimColor[3];     // RGB anime rim color
+    float celOutlineColor[3]; // RGB anime ink outline color
 } ViceMaterialProfileC;
 
 typedef struct ViceCharacterRigC {
@@ -108,6 +115,10 @@ typedef struct ViceCharacterRigC {
     float ikAnkleHeight;
     float ikHeelDrop;
     float ikFootSoleOffsetCm;
+    // ---- v1.1.0 additions (appended for C-ABI backwards compatibility) ----
+    int32_t physicsSchemaVersion; // 1 = v1 array, 2 = v2 object, 3 = v3 ViceCloth
+    int32_t clothComponentCount;  // Number of ViceCloth / Spring Bone groups
+    int32_t meshClothNodeCount;   // Number of Mesh Cloth proxy-bone nodes
 } ViceCharacterRigC;
 
 typedef struct ViceMaterialsDiagnostics {
@@ -128,7 +139,7 @@ typedef struct ViceMaterialsDiagnostics {
 
 typedef struct ViceMaterialsApi {
     uint32_t apiVersion;      // VICEMATERIALS_API_VERSION (1)
-    const char* modVersion;   // e.g. "1.0.0"
+    const char* modVersion;   // e.g. "1.1.0"
     void (*setModsDir)(const wchar_t* modsDir);
     int (*reload)(void);
     int (*checkHotReload)(void);

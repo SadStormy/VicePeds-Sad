@@ -864,41 +864,53 @@ void buildSettings(Page& p) {
                            if (!g_adjustCamera) notifyf("Camera distance works while camera adjustment is on");
                        },
                        -1, "", std::to_string(std::lround(follow::zoom * 100)) + "%"});
-    p.items.push_back({"Jiggle physics", [] {
-                           if (!jiggle::available()) return notifyf("Update ViceHook.dll for bone physics support");
-                           const int next = (jiggle::mode() + 1) % 4;
-                           jiggle::setMode(next);
-                           saveValue(L"menu", L"jiggle", std::to_wstring(next));
-                       },
-                       -1, "Unlimited dynamic hair, cloth, and soft-tissue bone physics",
-                       jiggle::available() ? jiggle::modeLabel(jiggle::mode()) : "Needs newer ViceHook"});
-    p.items.push_back({"Jiggle stiffness", [] {
+    {
+        const jiggle::Stats js = jiggle::stats();
+        std::string physDesc = "Unlimited ViceCloth (Bone Cloth, Mesh Cloth) and Spring Bone physics";
+        if (js.totalSimulated > 0 || js.meshClothNodesActive > 0) {
+            char sbuf[160];
+            std::snprintf(sbuf, sizeof(sbuf),
+                          "Active: %d/%d slots (%d cloth groups, %d mesh nodes, %d spring bones)",
+                          js.activeSubmitted, js.totalSimulated,
+                          js.clothComponentsActive, js.meshClothNodesActive, js.springBonesActive);
+            physDesc = sbuf;
+        }
+        p.items.push_back({"Cloth & Spring physics", [] {
+                               if (!jiggle::available()) return notifyf("Update ViceHook.dll for bone physics support");
+                               const int next = (jiggle::mode() + 1) % 4;
+                               jiggle::setMode(next);
+                               saveValue(L"menu", L"jiggle", std::to_wstring(next));
+                           },
+                           -1, physDesc,
+                           jiggle::available() ? jiggle::modeLabel(jiggle::mode()) : "Needs newer ViceHook"});
+    }
+    p.items.push_back({"Physics stiffness", [] {
                            const int next = (jiggle::stiffnessLevel() + 1) % 4;
                            jiggle::setStiffnessLevel(next);
                            saveValue(L"menu", L"jiggle_stiff", std::to_wstring(next));
                        },
-                       -1, "Spring tension multiplier for dynamic bones",
+                       -1, "Restoring tension multiplier for Bone Cloth, Mesh Cloth, and Spring Bones",
                        jiggle::stiffnessLabel(jiggle::stiffnessLevel())});
-    p.items.push_back({"Jiggle damping", [] {
+    p.items.push_back({"Physics damping", [] {
                            const int next = (jiggle::dampingLevel() + 1) % 4;
                            jiggle::setDampingLevel(next);
                            saveValue(L"menu", L"jiggle_damp", std::to_wstring(next));
                        },
-                       -1, "Bounce decay and settling speed for dynamic bones",
+                       -1, "Motion decay and settling speed for cloth and spring bones",
                        jiggle::dampingLabel(jiggle::dampingLevel())});
-    p.items.push_back({"Jiggle wind / airflow", [] {
+    p.items.push_back({"Physics wind / airflow", [] {
                            const int next = (jiggle::windLevel() + 1) % 4;
                            jiggle::setWindLevel(next);
                            saveValue(L"menu", L"jiggle_wind", std::to_wstring(next));
                        },
                        -1, "Ambient breeze and sprinting airflow drag on hair and cloth",
                        jiggle::windLabel(jiggle::windLevel())});
-    p.items.push_back({"Jiggle joints & colliders", [] {
+    p.items.push_back({"Physics colliders & constraints", [] {
                            const int next = (jiggle::jointsMode() + 1) % 3;
                            jiggle::setJointsMode(next);
                            saveValue(L"menu", L"jiggle_joints", std::to_wstring(next));
                        },
-                       -1, "KawaiiPhysics joint angle limits, body colliders & XPBD cloth bone links",
+                       -1, "VicePhysics joint angle limits, tapered body colliders, and cloth constraints",
                        jiggle::jointsModeLabel(jiggle::jointsMode())});
     {
         static const char* kFaceModes[] = {"Off", "Player", "Player & NPCs"};
